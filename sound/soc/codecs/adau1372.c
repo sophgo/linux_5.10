@@ -7,6 +7,7 @@
  * Licensed under the GPL-2
  */
 
+#if !defined(CONFIG_ARCH_CV84X6) /* X2 uses cv84x6_adau1372.c; empty here to avoid symbol clash */
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gcd.h>
@@ -1285,3 +1286,4 @@ EXPORT_SYMBOL_GPL(adau1372_regmap_config);
 MODULE_DESCRIPTION("ASoC ADAU1372 CODEC driver");
 MODULE_AUTHOR("Lars-Peter Clausen <lars@metafoo.de>");
 MODULE_LICENSE("GPL v2");
+#endif /* !CONFIG_ARCH_CV84X6 */

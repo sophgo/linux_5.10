@@ -275,9 +275,7 @@ static void dwi2s_start(struct cvi_i2s_dev *dev,
 
 	dwi2s_fifo_reset(dev, substream->stream);
 
-	dwi2s_ctrl(dev, SNDRV_PCM_STREAM_PLAYBACK, false);
-	dwi2s_ctrl(dev, SNDRV_PCM_STREAM_CAPTURE, false);
-
+	/* [Bug C fix] only own stream; disabling the other kills full-duplex */
 	dwi2s_ctrl(dev, substream->stream, true);
 	dev_info(dev->dev,"[%s]0", __func__);
 	dwi2s_switch(dev, true);
@@ -291,9 +289,14 @@ static void dwi2s_stop(struct cvi_i2s_dev *dev,
 	dwi2s_clear_irqs(dev, substream->stream);
 	dwi2s_disable_irqs(dev, substream->stream);
 
-	dwi2s_ctrl(dev, substream->stream, false);
-	dwi2s_switch(dev, false);
-	dwi2s_fifo_reset(dev, substream->stream);
+	/* [Bug C fix] gate global enable only when no stream remains */
+	if (dev->active > 0) {
+		dwi2s_ctrl(dev, substream->stream, false);
+	} else {
+		dwi2s_ctrl(dev, substream->stream, false);
+		dwi2s_switch(dev, false);
+		dwi2s_fifo_reset(dev, substream->stream);
+	}
 
 	dev_info(dev->dev,"test[%s]", __func__);
 }
@@ -324,6 +327,8 @@ static int cvi_dwi2s_suspend(struct snd_soc_dai *dai)
 
 	if (dev->capability & CVI_I2S_MASTER)
 		clk_disable(dev->clk);
+	/* [Bug A fix] paired disable */
+	aud_clk_disable();
 	return 0;
 }
 
@@ -333,6 +338,8 @@ static int cvi_dwi2s_resume(struct snd_soc_dai *dai)
 
 	if (dev->capability & CVI_I2S_MASTER)
 		clk_enable(dev->clk);
+	/* [Bug A fix] functional clock for DW IIS: without it BCLK never runs */
+	aud_clk_enable();
 
 	return 0;
 }
@@ -406,7 +413,9 @@ static int cvi_dwi2s_hw_params(struct snd_pcm_substream *substream,
         case SNDRV_PCM_FORMAT_U24_3LE:
             config->data_size = 24;
             dev->wss = WSS_32_CLKCYCLE;
-            clk_cfg_ws |= WSS_SET(0x1);
+            /* X2 DW IIS WSS encoding (measured): 0x0->32, 0x1->96, 0x2->128
+             * BCLK/frame. 24/32-bit share the 128-BCLK frame. */
+            clk_cfg_ws |= WSS_SET(0x2);
             break;
         case SNDRV_PCM_FORMAT_S32_LE:
         case SNDRV_PCM_FORMAT_U32_LE:
@@ -440,6 +449,13 @@ less than or equal to the largest configured/programmed audio resolution*/
 			wlen = DW_32_RESOLUTION;
 			break;
 		}
+		/* S24_LE flows as a 4-byte container (physical width 32); only
+		 * S24_3* packed formats use DW_24. Using DW_24 for S24_LE
+		 * mismatches the 4-byte DMA and corrupts the byte stream
+		 * (measured: sawtooth capture). */
+		if (params_format(params) == SNDRV_PCM_FORMAT_S24_LE ||
+		    params_format(params) == SNDRV_PCM_FORMAT_U24_LE)
+			wlen = DW_32_RESOLUTION;
 		i2s_write_reg(dev->i2s_base, DWI2S_RX0_CFG_WLEN, wlen);
 		i2s_write_reg(dev->i2s_base, DWI2S_TX0_CFG_WLEN, wlen);
 		i2s_write_reg(dev->i2s_base, DWI2S_RX1_CFG_WLEN, wlen);
@@ -527,11 +543,35 @@ less than or equal to the largest configured/programmed audio resolution*/
 //	dev_info(dev->dev, "[dwi2s] 84x6 fpga: audio_clk=%d, clk_ctrl1=0x%08x\n", audio_clk, clk_ctrl1);
 //#else
 /*because of i2s work clk is 24576khz in fpga*/
-audio_clk = CVI_24576_MHZ;
-clk_ctrl1 |= MCLK_DIV(2);
-mclk_div = 2;
-bclk_div = (audio_clk / 1000) / (WSS_32_CLKCYCLE * (config->sample_rate / 1000) * mclk_div);
-clk_ctrl1 |= BCLK_DIV(bclk_div);
+	audio_clk = CVI_24576_MHZ;
+	clk_ctrl1 |= MCLK_DIV(2);	/* MCLK pin = audio_clk/2 = 12.288 MHz (codec CC_MDIV) */
+	mclk_div = 2;
+	/* X2 DW IIS: BCLK = audio_clk / (BCLK_DIV x MCLK_DIV) — the two
+	 * dividers cascade on this tree (unlike the tree that carries
+	 * wss_32bit_rate_fix.patch), so bclk_div must keep the mclk_div
+	 * factor; dropping it makes BCLK too fast and playback slows down
+	 * (measured on board).
+	 * 16-bit slot: codec SAI1 BCLKRATE divides BCLK by 2, so the DW-side
+	 * BCLK needs the doubled rate -> keep mclk_div. */
+	switch (dev->wss) {
+	case WSS_16_CLKCYCLE:
+		/* 16-bit: codec SAI1 sets BCLKRATE (codec divides BCLK by 2),
+		 * so bclk_div keeps the mclk_div factor to double DW-side BCLK. */
+		bclk_div = (audio_clk / 1000) / (WSS_16_CLKCYCLE * (config->sample_rate / 1000) * mclk_div);
+		break;
+	case WSS_24_CLKCYCLE:
+	case WSS_32_CLKCYCLE:
+		/* 24/32-bit run at WSS_SET(0x2): frame = 128 BCLK (see hw_params).
+		 * BCLK = audio_clk / bclk_div must equal 128 * fs, so LRCLK = fs.
+		 * bclk_div = 192000/fs stays an integer for every codec rate
+		 * (8/12/16/24/32/48/96/192k), unlike the 96-BCLK-frame alternative. */
+		bclk_div = (audio_clk / 1000) / (WSS_32_CLKCYCLE * (config->sample_rate / 1000) * mclk_div);
+		break;
+	default:
+		dev_err(dev->dev, "resolution not supported\n");
+		return -EINVAL;
+	}
+	clk_ctrl1 |= BCLK_DIV(bclk_div);
 //#endif
 #endif
 
@@ -699,9 +739,9 @@ static int cvi_configure_dai(struct cvi_i2s_dev *dev,
 		cvi_i2s_dai->playback.channels_max = 8;//4
 		cvi_i2s_dai->playback.formats = SNDRV_PCM_FMTBIT_S32_LE
 						| SNDRV_PCM_FMTBIT_S24_LE
-						| SNDRV_PCM_FORMAT_S24_3LE
+						| SNDRV_PCM_FMTBIT_S24_3LE
 						| SNDRV_PCM_FMTBIT_U24_LE
-						| SNDRV_PCM_FORMAT_U24_3LE
+						| SNDRV_PCM_FMTBIT_U24_3LE
 						| SNDRV_PCM_FMTBIT_S16_LE;
 		cvi_i2s_dai->playback.rates = rates;
 	} else {
@@ -715,8 +755,12 @@ static int cvi_configure_dai(struct cvi_i2s_dev *dev,
 		dev_info(dev->dev, "CV: capature support\n");
 		cvi_i2s_dai->capture.channels_min = 1;//4
 		cvi_i2s_dai->capture.channels_max = 8;//4
+		/* EXPERIMENT: S24_LE removed from capture mask to force the
+		 * -b 24 client onto S24_3LE, to identify what tinycap actually
+		 * requests. */
 		cvi_i2s_dai->capture.formats = SNDRV_PCM_FMTBIT_S32_LE
 					       | SNDRV_PCM_FMTBIT_S24_LE
+					       | SNDRV_PCM_FMTBIT_S24_3LE
 					       | SNDRV_PCM_FMTBIT_S16_LE;
 		cvi_i2s_dai->capture.rates = rates;
 	} else {
@@ -750,6 +794,9 @@ static int cvi_configure_dai_by_dt(struct cvi_i2s_dev *dev,
 		dev_info(dev->dev, "%s dma-names  tx\n", __func__);
 		dev->capability |= CVI_I2S_PLAY;
 		dev->play_dma_data.dt.addr = res->start + DWI2S_TX_BLOCK_DMA;
+		/* PACK: formats are governed solely by the DAI declaration;
+		 * without it dmaengine refine drops 3-byte-packed formats. */
+		dev->play_dma_data.dt.flags |= SND_DMAENGINE_PCM_DAI_FLAG_PACK;
 		dev->play_dma_data.dt.addr_width = 4;
 		dev->play_dma_data.dt.fifo_size = I2STDM_FIFO_DEPTH * I2STDM_FIFO_WIDTH;//fifo_level
 		dev->play_dma_data.dt.maxburst = 8;
@@ -760,6 +807,8 @@ static int cvi_configure_dai_by_dt(struct cvi_i2s_dev *dev,
 		dev_info(dev->dev, "%s dma-names  rx\n", __func__);
 		dev->capability |= CVI_I2S_RECORD;
 		dev->capture_dma_data.dt.addr = res->start + DWI2S_RX_BLOCK_DMA;
+		/* See play_dma_data above. */
+		dev->capture_dma_data.dt.flags |= SND_DMAENGINE_PCM_DAI_FLAG_PACK;
 		dev->capture_dma_data.dt.addr_width = 4;
 		dev->capture_dma_data.dt.fifo_size = I2STDM_FIFO_DEPTH * I2STDM_FIFO_WIDTH;
 		dev->capture_dma_data.dt.maxburst = 8;

@@ -7,6 +7,7 @@
  * Licensed under the GPL-2.
  */
 
+#if !defined(CONFIG_ARCH_CV84X6) /* X2 uses cv84x6_adau1372.c; empty here to avoid symbol clash */
 #include <linux/i2c.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -58,3 +59,4 @@ module_i2c_driver(adau1372_i2c_driver);
 MODULE_DESCRIPTION("ASoC ADAU1372 CODEC I2C driver");
 MODULE_AUTHOR("Lars-Peter Clausen <lars@metafoo.de>");
 MODULE_LICENSE("GPL v2");
+#endif /* !CONFIG_ARCH_CV84X6 */
