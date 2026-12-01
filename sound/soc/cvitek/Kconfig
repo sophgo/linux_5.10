@@ -9,6 +9,13 @@ config SND_SOC_CV186X_DWU2S_ADAU1372
 	  Then select it for built in or module.
 	  If not, please don't select it
 
+config SND_SOC_CV84X6_DWI2S_ES8390
+	tristate "Support for the CV84X6-ES8390 headphone card"
+	help
+	  Say m to build as module. On boards without ES8390 (e.g. X2 evb)
+	  don't load the module; on boards with ES8390 (e.g. X2 se13) insmod
+	  this + snd-soc-es8389 to bring up the IIS0 headphone card.
+
 config SND_SOC_CV1835_ADAU1372
 	tristate "Support for the CV1835-ADAU1372 card"
 	help

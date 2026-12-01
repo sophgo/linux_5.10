@@ -426,10 +426,25 @@ less than or equal to the largest configured/programmed audio resolution*/
 	i2s_write_reg(dev->i2s_base, DWI2S_CLK_EN, I2S_ON);
 
 /* Make sure the data to the DDR is high aligned*/
- 	i2s_write_reg(dev->i2s_base, DWI2S_RX0_CFG_WLEN, DW_32_RESOLUTION);
-	i2s_write_reg(dev->i2s_base, DWI2S_TX0_CFG_WLEN, DW_32_RESOLUTION);
-	i2s_write_reg(dev->i2s_base, DWI2S_RX1_CFG_WLEN, DW_32_RESOLUTION);
-	i2s_write_reg(dev->i2s_base, DWI2S_TX1_CFG_WLEN, DW_32_RESOLUTION);
+	{
+		u32 wlen;
+
+		switch (config->data_size) {
+		case 16:
+			wlen = DW_16_RESOLUTION;
+			break;
+		case 24:
+			wlen = DW_24_RESOLUTION;
+			break;
+		default:
+			wlen = DW_32_RESOLUTION;
+			break;
+		}
+		i2s_write_reg(dev->i2s_base, DWI2S_RX0_CFG_WLEN, wlen);
+		i2s_write_reg(dev->i2s_base, DWI2S_TX0_CFG_WLEN, wlen);
+		i2s_write_reg(dev->i2s_base, DWI2S_RX1_CFG_WLEN, wlen);
+		i2s_write_reg(dev->i2s_base, DWI2S_TX1_CFG_WLEN, wlen);
+	}
 /*dwi2s_fifo size:16 * 4chn * 4byte*/
  	i2s_write_reg(dev->i2s_base, DWI2S_RX0_CFG_FIFO_LEVEL, DWI2S_DEFAULT_FIFO_LEVEL);
 	i2s_write_reg(dev->i2s_base, DWI2S_TX0_CFG_FIFO_LEVEL, DWI2S_DEFAULT_FIFO_LEVEL);

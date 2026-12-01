@@ -50,6 +50,7 @@ snd-soc-cvitek-dw-i2s-objs := cvitek_dw_i2s.o
 endif
 obj-$(CONFIG_SND_SOC_CV186X_DWI2S) += snd-soc-cvitek-dw-i2s.o
 obj-$(CONFIG_SND_SOC_CV186X_DWU2S_ADAU1372) += cv186x_adau1372.o
+obj-$(CONFIG_SND_SOC_CV84X6_DWI2S_ES8390) += cv84x6_es8390.o
 
 #other
 obj-$(CONFIG_SND_SOC_CV183x_DUMMY_CARD) += cv1835_dummy_codec.o

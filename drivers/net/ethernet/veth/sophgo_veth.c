@@ -21,7 +21,7 @@ static int set_ready_flag(struct veth_dev *vdev);
 
 static inline void intr_clear(struct veth_dev *vdev)
 {
-	sg_write32(vdev->gp_clr_reg, TOP_MISC_GP_REG31_CLR_OFFSET, SOPH_VETH_RX_IRQ_CLR_BIT);
+	sg_write32(vdev->gp_clr_reg, 0, vdev->rx_clr);
 }
 
 static irqreturn_t veth_irq(int irq, void *id)
@@ -35,26 +35,6 @@ static irqreturn_t veth_irq(int irq, void *id)
 	}
 	intr_clear(vdev);
 	return IRQ_HANDLED;
-}
-
-static void sg_enable_eth_irq(struct veth_dev *vdev)
-{
-	u32 intc_enable;
-	u32 intc_mask;
-
-	//intc 63[40]
-	intc_enable = sg_read32(vdev->intc_cfg_reg, 0x4);
-	intc_enable |= (1 << 31);
-	sg_write32(vdev->intc_cfg_reg, 0x4, intc_enable);
-	intc_enable = sg_read32(vdev->intc_cfg_reg, 0x2004);
-	intc_enable |= (1 << 8);
-	sg_write32(vdev->intc_cfg_reg, 0x2004, intc_enable);
-	intc_mask = sg_read32(vdev->intc_cfg_reg, 0xc);
-	intc_mask &= ~(1 << 31);
-	sg_write32(vdev->intc_cfg_reg, 0xc, intc_mask);
-	intc_mask = sg_read32(vdev->intc_cfg_reg, 0x200c);
-	intc_mask &= ~(1 << 8);
-	sg_write32(vdev->intc_cfg_reg, 0x200c, intc_mask);
 }
 
 static int sg_eth_change_mtu(struct net_device *ndev, int new_mtu)
@@ -72,9 +52,8 @@ static int notify_host(struct veth_dev *vdev)
 {
 #ifdef VETH_IRQ
 	if (atomic_read(&vdev->link)) {
-		sg_write32(vdev->gp_set_reg, TOP_MISC_GP_REG30_SET_OFFSET, SOPH_VETH_TX_IRQ_SET_BIT);
+		sg_write32(vdev->gp_set_reg, 0, vdev->tx_set);
 	}
-	sg_enable_eth_irq(vdev);
 #else
 	u32 data;
 	if (atomic_read(&vdev->link)) {
@@ -95,7 +74,6 @@ static int veth_open(struct net_device *ndev)
 		pr_err("request rx irq failed!\n");
 		return 1;
 	}
-	sg_enable_eth_irq(vdev);
 	disable_irq(vdev->rx_irq);
 	atomic_set(&vdev->link, false);
 	err = set_ready_flag(vdev);
@@ -302,17 +280,34 @@ static int sg_veth_get_resource(struct platform_device *pdev, struct veth_dev *v
 		return err;
 	}
 
-	vdev->intc_cfg_reg = devm_platform_ioremap_resource_byname(pdev, "intc_cfg");
-	if (IS_ERR(vdev->intc_cfg_reg)) {
-		pr_err("map intc cfg reg failed!\n");
+	vdev->rx_irq = platform_get_irq_byname(pdev, "veth-rx");
+	if (vdev->rx_irq < 0) {
+		pr_err("no rx interrupt resource!\n");
 		err = -ENOMEM;
 		return err;
 	}
 
-	vdev->rx_irq = platform_get_irq_byname(pdev, "rx");
-	if (vdev->rx_irq < 0) {
-		pr_err("no rx interrupt resource!\n");
-		err = -ENOMEM;
+	if (of_property_read_u32(pdev->dev.of_node, "rx-clr", &vdev->rx_clr)) {
+		pr_err("failed to get rx-irq-clr-bit!\n");
+		err = -EINVAL;
+		return err;
+	}
+
+	if (of_property_read_u32(pdev->dev.of_node, "tx-set", &vdev->tx_set)) {
+		pr_err("failed to get tx-irq-set-bit!\n");
+		err = -EINVAL;
+		return err;
+	}
+
+	if (of_property_read_u32(pdev->dev.of_node, "chip-addr-hi", &vdev->chip_addr_hi)) {
+		pr_err("failed to get chip-addr-hi!\n");
+		err = -EINVAL;
+		return err;
+	}
+
+	if (of_property_read_u32(pdev->dev.of_node, "host-addr-hi", &vdev->host_addr_hi)) {
+		pr_err("failed to get host-addr-hi!\n");
+		err = -EINVAL;
 		return err;
 	}
 
@@ -322,19 +317,34 @@ static int sg_veth_get_resource(struct platform_device *pdev, struct veth_dev *v
 	return 0;
 }
 
+#ifdef CONFIG_ARCH_CV186X
 #define VETH_MODE_BASE 0x28100004
+#define VETH_SEL_SHIFT (25)
 #define VETH_SEL (0x3)
+static inline bool veth_mode_valid(u32 val) { return val > 0; }
+#elif defined(CONFIG_ARCH_CV84X6)
+#define VETH_MODE_BASE 0x28100004
+#define VETH_SEL_SHIFT (21)
+#define VETH_SEL (0x7)
+static inline bool veth_mode_valid(u32 val) { return val < 6; }
+#endif
 
 static bool sg_veth_init_mode_check(void)
 {
+#ifdef VETH_MODE_BASE
+	u32 val;
 	void __iomem * addr = ioremap(VETH_MODE_BASE, 0x4);
-	uint32_t val = readl(addr) >> 25;
 
-		val &= VETH_SEL;
+	if (!addr)
+        return false;
 
+	val = readl(addr) >> VETH_SEL_SHIFT;
 	iounmap(addr);
 
-	return val ? true : false;
+	return veth_mode_valid(val&VETH_SEL);
+#else
+	return false;
+#endif
 }
 
 static ssize_t ipaddr_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -473,7 +483,7 @@ static int sg_veth_probe(struct platform_device *pdev)
 	int err;
 	struct device_node *node;
 
-	node = of_find_compatible_node(NULL, NULL, "sophgon, veth");
+	node = of_find_compatible_node(NULL, NULL, "sophgo, veth");
 	if (!of_device_is_available(node)) {
 		pr_err("veth driver node is disable!\n");
 		err = -ENODEV;
@@ -550,7 +560,7 @@ static int sg_veth_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id sg_veth_match[] = {
-	{.compatible = "sophgon, veth"},
+	{.compatible = "sophgo,veth"},
 	{},
 };
 
@@ -566,5 +576,5 @@ static struct platform_driver sg_veth_driver = {
 module_platform_driver(sg_veth_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_AUTHOR("Dong Yang <dong.yang@sophgon.com>");
+MODULE_AUTHOR("Dong Yang <dong.yang@sophgo.com>");
 MODULE_DESCRIPTION("Sophgon Virtual Ethernet Driver over PCIe");

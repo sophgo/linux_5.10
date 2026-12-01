@@ -37,15 +37,6 @@ typedef u64 dma_addr_t;
 
 #define VETH_CTRL_STATUS			0x7C
 
-#define TOP_MISC_GP_REG30_SET_OFFSET 0
-#define TOP_MISC_GP_REG30_CLR_OFFSET 0
-
-#define TOP_MISC_GP_REG31_SET_OFFSET 0x4
-#define TOP_MISC_GP_REG31_CLR_OFFSET 0x4
-
-#define SOPH_VETH_RX_IRQ_CLR_BIT BIT(2)
-#define SOPH_VETH_TX_IRQ_SET_BIT BIT(12)
-
 #define SOPH_VETH_CTRL_HOST_UPDATE BIT(0)
 
 struct veth_dev {
@@ -58,6 +49,11 @@ struct veth_dev {
 	void __iomem *intc_cfg_reg;
 
 	int rx_irq;
+	u32 rx_clr;
+	u32 tx_set;
+	/* CDMA address-space route headers (ORed into addr[63:32]), from DT */
+	u32 chip_addr_hi;
+	u32 host_addr_hi;
 	atomic_t link;
 	struct pt *pt;
 	/* lock for operate cdma */

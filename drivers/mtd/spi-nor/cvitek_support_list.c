@@ -190,6 +190,12 @@ static const struct flash_info cvitek_parts[] = {
 	{ "GD25LB256E", INFO(0xc86719, 0x0, 64 * 1024, 512,
 			SECT_4K | SPI_NOR_QUAD_OP)
 		.fixups = &no_qe_fixups },
+	{ "ZB25LQ128C", INFO(0x5e7018, 0x0, 64 * 1024, 256,
+			SECT_4K | SPI_NOR_DUAL_READ | SPI_NOR_QUAD_OP)
+		.fixups = &sr_bit1_qe_fixups },
+	{ "ZB25LQ128", INFO(0x5e5018, 0x0, 64 * 1024, 256,
+			SECT_4K | SPI_NOR_DUAL_READ | SPI_NOR_QUAD_OP)
+		.fixups = &sr_bit1_qe_fixups },
 	{}
 
 

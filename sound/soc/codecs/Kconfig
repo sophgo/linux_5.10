@@ -19,6 +19,11 @@ config SND_SOC_ADAU1372
 	select SND_SOC_ADAU1372_SPI if SPI
 	select SND_SOC_ADAU_UTILS
 
+config SND_SOC_ES8389
+	tristate "Everest Semiconductors ES8389/ES8390 codec"
+	depends on I2C
+	default y
+
 config SND_SOC_ALL_CODECS
 	tristate "Build all ASoC CODEC drivers"
 	depends on COMPILE_TEST

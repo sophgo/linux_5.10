@@ -39,21 +39,24 @@ u32 sg_eth_cdma_transfer(struct veth_dev *vdev, struct sg_cdma_arg *parg, bool l
 	int_mask_val |= CDMA_INT_RF_CMD_EPT_MASK;
 	sg_write32(vdev->cdma_cfg_reg, CDMA_INT_MASK, int_mask_val);
 
+	src_addr_hi = src >> 32;
+	src_addr_lo = src & 0xffffffff;
+	dst_addr_hi = dst >> 32;
+	dst_addr_lo = dst & 0xffffffff;
+
 	/*set max payload which equal to PCIE bandwidth.*/
 	sg_write32(vdev->cdma_cfg_reg, CDMA_MAX_PAYLOAD, 0x9);
 
 	if (parg->dir == CHIP2HOST) {
 		dma_sync_single_range_for_device(&vdev->pdev->dev, src, 0, parg->size, DMA_TO_DEVICE);
-		dst |= (u64)0x800 << 32;
+		src_addr_hi |= vdev->chip_addr_hi;
+		dst_addr_hi |= vdev->host_addr_hi;
 	} else if (parg->dir == HOST2CHIP) {
 		dma_sync_single_range_for_cpu(&vdev->pdev->dev, dst, 0, parg->size, DMA_FROM_DEVICE);
-		src |= (u64)0x800 << 32;
+		src_addr_hi |= vdev->host_addr_hi;
+		dst_addr_hi |= vdev->chip_addr_hi;
 	}
 
-	src_addr_hi = src >> 32;
-	src_addr_lo = src & 0xffffffff;
-	dst_addr_hi = dst >> 32;
-	dst_addr_lo = dst & 0xffffffff;
 	/* pr_info("src:0x%llx dst:0x%llx size:%lld\n", src, dst, parg->size);*/
 	/* pr_info("src_addr_hi 0x%x src_addr_low 0x%x\n", src_addr_hi, src_addr_lo);*/
 	/* pr_info("dst_addr_hi 0x%x dst_addr_low 0x%x\n", dst_addr_hi, dst_addr_lo);*/

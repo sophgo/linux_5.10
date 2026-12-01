@@ -303,6 +303,14 @@ static const unsigned int led_pins[] = {
 	G3_PIN_BASE + 3,   /* USB3_VBUS_EN1 / GPIO70  SSD green */
 };
 
+/* WWAN power GPIOs (mux=3): all output-high to enable 4G/5G module */
+static const unsigned int wwan_pwr_pins[] = {
+	G3_PIN_BASE + 0,   /* USB2_VBUS_EN0 -> GPIO67: module enable */
+	G3_PIN_BASE + 1,   /* USB2_VBUS_EN1 -> GPIO68: power-on signal */
+	G3_PIN_BASE + 47,  /* IIC2_SDA -> GPIO63: external power enable */
+	G3_PIN_BASE + 49,  /* IIC3_SDA -> GPIO65: reset release */
+};
+
 /* PCIE groups */
 static const unsigned int pcie_pins[] = { G1_PIN_BASE + 0, G1_PIN_BASE + 1,
 					  G1_PIN_BASE + 2, G1_PIN_BASE + 3,
@@ -316,6 +324,7 @@ static const unsigned int hdmi_pins[] = { G3_PIN_BASE + 25, G3_PIN_BASE + 26,
 /* SD groups */
 static const unsigned int sd0_pins[] = { G3_PIN_BASE + 23, G3_PIN_BASE + 24 };
 static const unsigned int sd1_pins[] = { G3_PIN_BASE + 21, G3_PIN_BASE + 22 };
+static const unsigned int sd1_pwr_gpio_pins[] = { G3_PIN_BASE + 21 };
 
 /* PWR domain groups */
 static const unsigned int pwr_uart_pins[] = { G7_PIN_BASE + 0, G7_PIN_BASE + 1 };
@@ -416,6 +425,7 @@ static const u8 hdmi_ddc_grp_mux[] = { 0, 0 };
 static const u8 hdmi_grp_mux[] = { 0, 0, 0, 0 };
 static const u8 sd0_grp_mux[] = { 0, 0 };
 static const u8 sd1_grp_mux[] = { 0, 0 };
+static const u8 sd1_pwr_gpio_grp_mux[] = { 3 };
 static const u8 pwr_uart_grp_mux[] = { 0, 0 };
 static const u8 pwr_iic_grp_mux[] = { 0, 0 };
 static const u8 pwr_spinor_grp_mux[] = { 0, 0, 0, 0, 0, 0 };
@@ -434,6 +444,7 @@ static const u8 a55_jtag_grp_mux[] = { 0, 0, 0, 0, 0, 0 };
 static const u8 c906b0_jtag_grp_mux[] = { 1, 1, 1, 1, 1, 1 };
 static const u8 c906b1_jtag_grp_mux[] = { 1, 1, 1, 1, 1, 1 };
 static const u8 led_grp_mux[] = { 3, 3, 3, 3, 3 };
+static const u8 wwan_pwr_grp_mux[] = { 3, 3, 3, 3 };
 
 #define GRP(_name, _pins, _mux) \
 	{ .name = #_name, .pins = (_pins), .pin_mux = (_mux), .npins = ARRAY_SIZE(_pins) }
@@ -494,6 +505,7 @@ static const struct cv84x6_pin_group cv84x6_groups[] = {
 	GRP(hdmi_grp, hdmi_pins, hdmi_grp_mux),
 	GRP(sd0_grp, sd0_pins, sd0_grp_mux),
 	GRP(sd1_grp, sd1_pins, sd1_grp_mux),
+	GRP(sd1_pwr_gpio_grp, sd1_pwr_gpio_pins, sd1_pwr_gpio_grp_mux),
 	GRP(pwr_uart_grp, pwr_uart_pins, pwr_uart_grp_mux),
 	GRP(pwr_iic_grp, pwr_iic_pins, pwr_iic_grp_mux),
 	GRP(pwr_spinor_grp, pwr_spinor_pins, pwr_spinor_grp_mux),
@@ -512,6 +524,7 @@ static const struct cv84x6_pin_group cv84x6_groups[] = {
 	GRP(c906b0_jtag_grp, c906b0_jtag_pins, c906b0_jtag_grp_mux),
 	GRP(c906b1_jtag_grp, c906b1_jtag_pins, c906b1_jtag_grp_mux),
 	GRP(led_grp, led_pins, led_grp_mux),
+	GRP(wwan_pwr_grp, wwan_pwr_pins, wwan_pwr_grp_mux),
 };
 
 /* ======================================================================
@@ -566,6 +579,7 @@ FUNC_GROUPS(pcie, "pcie_grp");
 FUNC_GROUPS(hdmi, "hdmi_grp", "hdmi_ddc_grp");
 FUNC_GROUPS(sd0, "sd0_grp");
 FUNC_GROUPS(sd1, "sd1_grp");
+FUNC_GROUPS(sd1_pwr_gpio, "sd1_pwr_gpio_grp");
 FUNC_GROUPS(pwr_uart, "pwr_uart_grp");
 FUNC_GROUPS(pwr_iic, "pwr_iic_grp");
 FUNC_GROUPS(pwr_spinor, "pwr_spinor_grp");
@@ -584,6 +598,7 @@ FUNC_GROUPS(a55_jtag, "a55_jtag_grp");
 FUNC_GROUPS(c906b0_jtag, "c906b0_jtag_grp");
 FUNC_GROUPS(c906b1_jtag, "c906b1_jtag_grp");
 FUNC_GROUPS(led_gpio, "led_grp");
+FUNC_GROUPS(wwan_pwr_gpio, "wwan_pwr_grp");
 
 struct cv84x6_pmx_func {
 	const char *name;
@@ -641,6 +656,7 @@ static const struct cv84x6_pmx_func cv84x6_functions[] = {
 	PMX_FUNC(hdmi),
 	PMX_FUNC(sd0),
 	PMX_FUNC(sd1),
+	PMX_FUNC(sd1_pwr_gpio),
 	PMX_FUNC(pwr_uart),
 	PMX_FUNC(pwr_iic),
 	PMX_FUNC(pwr_spinor),
@@ -659,6 +675,7 @@ static const struct cv84x6_pmx_func cv84x6_functions[] = {
 	PMX_FUNC(c906b0_jtag),
 	PMX_FUNC(c906b1_jtag),
 	PMX_FUNC(led_gpio),
+	PMX_FUNC(wwan_pwr_gpio),
 };
 
 /* ======================================================================
