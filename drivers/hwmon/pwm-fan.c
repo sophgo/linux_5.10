@@ -19,6 +19,7 @@
 #include <linux/sysfs.h>
 #include <linux/thermal.h>
 #include <linux/timer.h>
+#include <linux/workqueue.h>
 
 #define MAX_PWM 255
 
@@ -39,6 +40,21 @@ struct pwm_fan_ctx {
 	unsigned int pwm_fan_max_state;
 	unsigned int *pwm_fan_cooling_levels;
 	struct thermal_cooling_device *cdev;
+
+#ifdef CONFIG_ARCH_CV84X6
+	struct device *dev;
+	struct thermal_zone_device *tz;
+	const char *tz_name;
+	struct delayed_work monitor;
+	unsigned int fault_duty;
+	unsigned int fault_cnt_th;
+	unsigned int monitor_ms;
+	unsigned int fail_cnt;
+	unsigned int ok_cnt;
+	bool tach_enabled;
+	bool monitor_started;
+	bool fault;
+#endif
 };
 
 /* This handler assumes self resetting edge triggered interrupt. */
@@ -215,6 +231,14 @@ pwm_fan_set_cur_state(struct thermal_cooling_device *cdev, unsigned long state)
 	if (!ctx || (state > ctx->pwm_fan_max_state))
 		return -EINVAL;
 
+#ifdef CONFIG_ARCH_CV84X6
+	/* remember the level, but keep the fault duty while faulted */
+	if (ctx->fault) {
+		ctx->pwm_fan_state = state;
+		return 0;
+	}
+#endif
+
 	if (state == ctx->pwm_fan_state)
 		return 0;
 
@@ -276,6 +300,102 @@ static int pwm_fan_of_get_cooling_data(struct device *dev,
 	return 0;
 }
 
+#ifdef CONFIG_ARCH_CV84X6
+#define PWM_FAN_FAULT_RECOVER	3
+#define PWM_FAN_TACH_TIMEOUT_MS	100
+
+/* hold fault duty while tach or die temp is unavailable */
+static void pwm_fan_monitor_work(struct work_struct *work)
+{
+	struct pwm_fan_ctx *ctx = container_of(to_delayed_work(work),
+					       struct pwm_fan_ctx, monitor);
+	struct pwm_capture cap;
+	bool tach_ok = true, temp_ok = true;
+	int temp;
+
+	if (ctx->tach_enabled)
+		tach_ok = !pwm_capture(ctx->pwm_tach, &cap,
+				       PWM_FAN_TACH_TIMEOUT_MS) &&
+			  cap.period > 0;
+
+	if (ctx->tz_name) {
+		if (!ctx->tz) {
+			struct thermal_zone_device *tz;
+
+			tz = thermal_zone_get_zone_by_name(ctx->tz_name);
+			if (!IS_ERR(tz))
+				ctx->tz = tz;
+		}
+		/* zone not registered yet: not a fault */
+		if (ctx->tz)
+			temp_ok = !thermal_zone_get_temp(ctx->tz, &temp);
+	}
+
+	if (tach_ok && temp_ok) {
+		ctx->fail_cnt = 0;
+		if (ctx->fault && ++ctx->ok_cnt >= PWM_FAN_FAULT_RECOVER) {
+			ctx->fault = false;
+			dev_warn(ctx->dev, "fan recovered, back to state %u\n",
+				 ctx->pwm_fan_state);
+			if (ctx->pwm_fan_cooling_levels)
+				__set_pwm(ctx, ctx->pwm_fan_cooling_levels
+					       [ctx->pwm_fan_state]);
+		}
+	} else {
+		ctx->ok_cnt = 0;
+		if (!ctx->fault && ++ctx->fail_cnt >= ctx->fault_cnt_th) {
+			ctx->fault = true;
+			dev_warn(ctx->dev,
+				 "fan fault (tach %s, temp %s), hold duty %u\n",
+				 tach_ok ? "ok" : "fail",
+				 temp_ok ? "ok" : "fail", ctx->fault_duty);
+			__set_pwm(ctx, ctx->fault_duty);
+		}
+	}
+
+	schedule_delayed_work(&ctx->monitor, msecs_to_jiffies(ctx->monitor_ms));
+}
+
+static int pwm_fan_init_monitor(struct device *dev, struct pwm_fan_ctx *ctx)
+{
+	struct device_node *np = dev->of_node;
+	u32 val;
+
+	/* opt-in: boards without fan-fault-duty keep the plain behaviour */
+	if (of_property_read_u32(np, "fan-fault-duty", &val))
+		return 0;
+	if (!val || val > MAX_PWM) {
+		dev_err(dev, "invalid fan-fault-duty %u\n", val);
+		return -EINVAL;
+	}
+	ctx->fault_duty = val;
+
+	ctx->fault_cnt_th = 3;
+	of_property_read_u32(np, "tach-fault-count", &ctx->fault_cnt_th);
+	if (!ctx->fault_cnt_th)
+		ctx->fault_cnt_th = 3;
+
+	ctx->monitor_ms = 1000;
+	of_property_read_u32(np, "fan-monitor-interval-ms", &ctx->monitor_ms);
+	if (!ctx->monitor_ms)
+		ctx->monitor_ms = 1000;
+
+	of_property_read_string(np, "thermal-zone-name", &ctx->tz_name);
+
+	ctx->dev = dev;
+	ctx->tach_enabled = !IS_ERR(ctx->pwm_tach);
+	INIT_DELAYED_WORK(&ctx->monitor, pwm_fan_monitor_work);
+	ctx->monitor_started = true;
+	schedule_delayed_work(&ctx->monitor,
+			      msecs_to_jiffies(ctx->monitor_ms));
+
+	dev_info(dev, "fault monitor on, hold duty %u every %ums\n",
+		 ctx->fault_duty, ctx->monitor_ms);
+
+	return 0;
+}
+#endif /* CONFIG_ARCH_CV84X6 */
+
 static void pwm_fan_regulator_disable(void *data)
 {
 	regulator_disable(data);
@@ -284,6 +404,11 @@ static void pwm_fan_regulator_disable(void *data)
 static void pwm_fan_pwm_disable(void *__ctx)
 {
 	struct pwm_fan_ctx *ctx = __ctx;
+
+#ifdef CONFIG_ARCH_CV84X6
+	if (ctx->monitor_started)
+		cancel_delayed_work_sync(&ctx->monitor);
+#endif
 	pwm_disable(ctx->pwm);
 	del_timer_sync(&ctx->rpm_timer);
 }
@@ -309,8 +434,17 @@ static int pwm_fan_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(ctx->pwm), "Could not get PWM\n");
 
 	ctx->pwm_tach = devm_pwm_get(dev, "tach");
-	if (IS_ERR(ctx->pwm_tach))
-		dev_info(dev, "No fan_tach PWM configured\n");
+	if (IS_ERR(ctx->pwm_tach)) {
+#ifdef CONFIG_ARCH_CV84X6
+		/* tach shares fan channel: second request returns -EBUSY */
+		if (PTR_ERR(ctx->pwm_tach) == -EBUSY) {
+			ctx->pwm_tach = ctx->pwm;
+			dev_info(dev, "fan tach shares the fan PWM channel\n");
+		} else {
+			dev_info(dev, "No fan_tach PWM configured\n");
+		}
+#endif
+	}
 
 	platform_set_drvdata(pdev, ctx);
 
@@ -397,6 +531,12 @@ static int pwm_fan_probe(struct platform_device *pdev)
 		thermal_cdev_update(cdev);
 	}
 
+#ifdef CONFIG_ARCH_CV84X6
+	ret = pwm_fan_init_monitor(dev, ctx);
+	if (ret)
+		return ret;
+#endif
+
 	return 0;
 }
 
@@ -405,6 +545,11 @@ static int pwm_fan_disable(struct device *dev)
 	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
 	struct pwm_args args;
 	int ret;
+
+#ifdef CONFIG_ARCH_CV84X6
+	if (ctx->monitor_started)
+		cancel_delayed_work_sync(&ctx->monitor);
+#endif
 
 	pwm_get_args(ctx->pwm, &args);
 
@@ -444,6 +589,12 @@ static int pwm_fan_resume(struct device *dev)
 	struct pwm_args pargs;
 	unsigned long duty;
 	int ret;
+
+#ifdef CONFIG_ARCH_CV84X6
+	if (ctx->monitor_started)
+		schedule_delayed_work(&ctx->monitor,
+				      msecs_to_jiffies(ctx->monitor_ms));
+#endif
 
 	if (ctx->reg_en) {
 		ret = regulator_enable(ctx->reg_en);

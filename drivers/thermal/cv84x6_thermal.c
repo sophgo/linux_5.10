@@ -259,6 +259,7 @@
  #define HW_THM_SHDN_EN 0x05025008
  
  #define TEMPSENSER_NUM 3
+#define TEMP_SAMPLE_NUM 10
  #define TEMPSEN_MASK(REG_NAME)   tempsen_top_##REG_NAME##_MASK
  #define TEMPSEN_OFFSET(REG_NAME) tempsen_top_##REG_NAME##_OFFSET
  #define TEMPSEN_SET(BASE_ADDR, REG_NAME, VAL)                             \
@@ -419,6 +420,20 @@
      return sum / 4;
  }
  
+static int cv84x6_read_ch_raw(void __iomem *base, unsigned int ch)
+{
+	switch (ch) {
+	case 0:
+		return TEMPSEN_GET(base, sta_tempsen_ch0_result);
+	case 1:
+		return TEMPSEN_GET(base, sta_tempsen_ch1_result);
+	case 2:
+		return TEMPSEN_GET(base, sta_tempsen_ch2_result);
+	default:
+		return 0;
+	}
+}
+
  static int cv84x6_read_temp(void *data, int *temperature)
  {
      struct cv84x6_thermal_zone *ctz = data;
@@ -427,12 +442,38 @@
      static int index[TEMPSENSER_NUM];
      static int read_cnt[TEMPSENSER_NUM];
      static int raw[TEMPSENSER_NUM][20];
+	static int agg_raw[TEMPSENSER_NUM][TEMP_SAMPLE_NUM];
+	static int agg_idx[TEMPSENSER_NUM];
+	static int agg_cnt[TEMPSENSER_NUM];
      int average;
 
      if (ch >= TEMPSENSER_NUM) {
          *temperature = 0;
          return 0;
      }
+
+	/* zone 0: max of 3 sensors, 10-sample average */
+	if (ch == 0) {
+		int i, max = 0;
+
+		for (i = 0; i < TEMPSENSER_NUM; i++) {
+			int sum = 0, j, t;
+
+			agg_raw[i][agg_idx[i]] = cv84x6_read_ch_raw(base, i);
+			agg_idx[i] = (agg_idx[i] + 1) % TEMP_SAMPLE_NUM;
+			if (agg_cnt[i] < TEMP_SAMPLE_NUM)
+				agg_cnt[i]++;
+			for (j = 0; j < agg_cnt[i]; j++)
+				sum += agg_raw[i][j];
+
+			t = calc_temp(i, sum / agg_cnt[i]);
+			if (i == 0 || t > max)
+				max = t;
+		}
+
+		*temperature = max;
+		return 0;
+	}
 
      /* read this channel's raw ADC result */
      switch (ch) {
