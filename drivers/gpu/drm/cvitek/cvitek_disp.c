@@ -2305,6 +2305,9 @@ static void disp_update_channel(struct cvitek_plane *cplane,
 				break;
 		}
 
+		_reg_write(REG_CHANNEL_SWAP(disp_id),
+				(fmt == DISP_FORMAT_XRGB_8888) ? 0x5 : 0x0);
+
 		if (odma_dbg && !ctx->odma_wb_vaddr) {
 			ctx->odma_dump_cnt = 0;
 			ctx->odma_wb_size = src_w * src_h * ODMA_WB_BPP;
