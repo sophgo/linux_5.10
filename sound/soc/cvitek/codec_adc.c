@@ -381,8 +381,8 @@ static int adc_reg_write(struct snd_soc_component *codec, unsigned int reg, unsi
 
 	if (reg == AUDIO_PHY_RXADC_ANA7 || reg == AUDIO_PHY_RXADC_ANA8) {
 		temp = value;
-		if (temp > 49)
-			temp = 49;
+		if (temp >= ARRAY_SIZE(adc_vol_list))
+			temp = ARRAY_SIZE(adc_vol_list) - 1;
 		value = adc_vol_list[temp];
 		dev_dbg(adc->dev, "Set ADC Vol, get input val=%d, output val=0x%x\n", value, temp);
 	}
@@ -429,6 +429,7 @@ static long adc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	u32 val, val2;
 	u32 temp;
 	u32 left_vol, right_vol;
+	bool locked = false;
 
 	if (argp) {
 		if (!copy_from_user(&val, argp, sizeof(val))) {
@@ -436,6 +437,7 @@ static long adc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 				pr_debug("adc: signal arrives while waiting for lock\n");
 				return -EINTR;
 			}
+			locked = true;
 		} else
 			return -EFAULT;
 	}
@@ -509,8 +511,8 @@ static long adc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	case ACODEC_SET_GAIN_MICL:
 		pr_debug("adc: ACODEC_SET_GAIN_MICL\n");
-		if (val < 0 || val > 51)
-			pr_err("Only support range 0 [-3dB] ~ 51 [48dB]\n");
+		if (val >= ARRAY_SIZE(adc_vol_list))
+			pr_err("Only support range 0 [0dB] ~ 48 [48dB]\n");
 		else {
 			/* set left vol */
 			left_vol = adc_vol_list[val];
@@ -519,8 +521,8 @@ static long adc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	case ACODEC_SET_GAIN_MICR:
 		pr_debug("adc: ACODEC_SET_GAIN_MICR\n");
-		if (val < 0 || val > 51)
-			pr_err("Only support range 0 [-3dB] ~ 51 [48dB]\n");
+		if (val >= ARRAY_SIZE(adc_vol_list))
+			pr_err("Only support range 0 [0dB] ~ 48 [48dB]\n");
 		else {
 			/* set right vol */
 			right_vol = adc_vol_list[val];
@@ -530,23 +532,27 @@ static long adc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	case ACODEC_SET_ADCL_VOL:
 		if (copy_from_user(&vol, argp, sizeof(vol))) {
-			if (mutex_is_locked(&adc->mutex))
+			if (locked)
 				mutex_unlock(&adc->mutex);
-
 			return -EFAULT;
 		}
-
 		pr_info("adc: ACODEC_SET_ADCL_VOL to %d, mute=%d\n", vol.vol_ctrl, vol.vol_ctrl_mute);
+
+		if (vol.vol_ctrl >= ARRAY_SIZE(adc_vol_list)) {
+			pr_err("adc-L: Only support range 0 ~ 48\n");
+			if (locked)
+				mutex_unlock(&adc->mutex);
+			return -EINVAL;
+		} else {
+			/* set left vol */
+			left_vol = adc_vol_list[vol.vol_ctrl];
+			adc_write_reg(adc->base_addr, AUDIO_PHY_RXADC_ANA7, left_vol);
+		}
 
 		if (vol.vol_ctrl_mute == 1) {
 			temp = adc_read_reg(adc->base_addr, AUDIO_PHY_RXADC_ANA2) | AUDIO_PHY_REG_MUTEL_ON;
 			adc_write_reg(adc->base_addr, AUDIO_PHY_RXADC_ANA2, temp);
-		} else if ((vol.vol_ctrl < 0) | (vol.vol_ctrl > 51))
-			pr_err("adc-L: Only support range 0 [-3dB] ~ 51 [48dB]\n");
-		else {
-			/* set left vol */
-			left_vol = adc_vol_list[vol.vol_ctrl];
-			adc_write_reg(adc->base_addr, AUDIO_PHY_RXADC_ANA7, left_vol);
+		} else {
 			/* unmute */
 			temp = adc_read_reg(adc->base_addr, AUDIO_PHY_RXADC_ANA2) & AUDIO_PHY_REG_MUTEL_OFF;
 			adc_write_reg(adc->base_addr, AUDIO_PHY_RXADC_ANA2, temp);
@@ -555,22 +561,27 @@ static long adc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	case ACODEC_SET_ADCR_VOL:
 		if (copy_from_user(&vol, argp, sizeof(vol))) {
-			if (mutex_is_locked(&adc->mutex))
+			if (locked)
 				mutex_unlock(&adc->mutex);
 			return -EFAULT;
 		}
-
 		pr_debug("adc: ACODEC_SET_ADCR_VOL to %d, mute=%d\n", vol.vol_ctrl, vol.vol_ctrl_mute);
+
+		if (vol.vol_ctrl >= ARRAY_SIZE(adc_vol_list)) {
+			pr_err("adc-R: Only support range 0 ~ 48\n");
+			if (locked)
+				mutex_unlock(&adc->mutex);
+			return -EINVAL;
+		} else {
+			/* set right vol */
+			right_vol = adc_vol_list[vol.vol_ctrl];
+			adc_write_reg(adc->base_addr, AUDIO_PHY_RXADC_ANA8, right_vol);
+		}
 
 		if (vol.vol_ctrl_mute == 1) {
 			temp = adc_read_reg(adc->base_addr, AUDIO_PHY_RXADC_ANA2) | AUDIO_PHY_REG_MUTER_ON;
 			adc_write_reg(adc->base_addr, AUDIO_PHY_RXADC_ANA2, temp);
-		} else if ((vol.vol_ctrl < 0) | (vol.vol_ctrl > 51))
-			pr_err("adc-R: Only support range 0 [-3dB] ~ 51 [48dB]\n");
-		else {
-			/* set right vol */
-			right_vol = adc_vol_list[vol.vol_ctrl];
-			adc_write_reg(adc->base_addr, AUDIO_PHY_RXADC_ANA8, right_vol);
+		} else {
 			/* unmute */
 			temp = adc_read_reg(adc->base_addr, AUDIO_PHY_RXADC_ANA2) & AUDIO_PHY_REG_MUTER_OFF;
 			adc_write_reg(adc->base_addr, AUDIO_PHY_RXADC_ANA2, temp);
@@ -711,7 +722,7 @@ static long adc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	}
 
-	if (mutex_is_locked(&adc->mutex))
+	if (locked)
 		mutex_unlock(&adc->mutex);
 
 	return 0;

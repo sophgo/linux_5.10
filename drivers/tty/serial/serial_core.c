@@ -449,6 +449,9 @@ uart_get_baud_rate(struct uart_port *port, struct ktermios *termios,
 			if (!hung_up)
 				tty_termios_encode_baud_rate(termios,
 								baud, baud);
+			dev_warn_ratelimited(port->dev,
+					     "baud out of range [%u,%u] (uartclk=%u): reverting to old baud %u\n",
+					     min, max, port->uartclk, baud);
 			old = NULL;
 			continue;
 		}
@@ -458,12 +461,12 @@ uart_get_baud_rate(struct uart_port *port, struct ktermios *termios,
 		 * the nearest chip supported rate.
 		 */
 		if (!hung_up) {
-			if (baud <= min)
-				tty_termios_encode_baud_rate(termios,
-							min + 1, min + 1);
-			else
-				tty_termios_encode_baud_rate(termios,
-							max - 1, max - 1);
+			unsigned int clip = (baud <= min) ? min + 1 : max - 1;
+
+			dev_warn_ratelimited(port->dev,
+					     "baud %u out of range [%u,%u] (uartclk=%u): clipping to %u\n",
+					     baud, min, max, port->uartclk, clip);
+			tty_termios_encode_baud_rate(termios, clip, clip);
 		}
 	}
 	/* Should never happen */

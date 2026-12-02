@@ -190,23 +190,19 @@ MODULE_DEVICE_TABLE(of, bm_dwmac_match);
 
 static int cvi_eth_pm_suspend(struct device *dev)
 {
-	struct net_device *ndev = dev_get_drvdata(dev);
-	struct stmmac_priv *priv = netdev_priv(ndev);
+	int ret;
 
-	// ret = stmmac_suspend(dev);
+	ret = stmmac_suspend(dev);
 	return ret;
 }
 
-extern void stmmac_reset_subtask2(struct stmmac_priv *priv);
-
 static int cvi_eth_pm_resume(struct device *dev)
 {
-	struct net_device *ndev = dev_get_drvdata(dev);
-	struct stmmac_priv *priv = netdev_priv(ndev);
+	int ret;
 	struct platform_device *pdev = to_platform_device(dev);
 
-	// bm_eth_reset_phy(pdev);
-	// ret = stmmac_resume(dev);
+	bm_eth_reset_phy(pdev);
+	ret = stmmac_resume(dev);
 	return ret;
 }
 #else

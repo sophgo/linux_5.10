@@ -284,7 +284,24 @@ struct cv184x_thermal {
 	struct device *dev;
 	void __iomem *base;
 	struct clk *clk_tempsen;
+	bool clk_enabled;
 };
+
+static void cv184x_thermal_clk_enable(struct cv184x_thermal *ct)
+{
+	if (ct->clk_enabled)
+		return;
+	clk_prepare_enable(ct->clk_tempsen);
+	ct->clk_enabled = true;
+}
+
+static void cv184x_thermal_clk_disable(struct cv184x_thermal *ct)
+{
+	if (!ct->clk_enabled)
+		return;
+	clk_disable_unprepare(ct->clk_tempsen);
+	ct->clk_enabled = false;
+}
 
 static void cv184x_thermal_init(struct cv184x_thermal *ct)
 {
@@ -352,7 +369,7 @@ static int cv184x_read_temp(void *data, int *temperature)
 	unsigned int ch = ctz->ch;
 	u32 result;
 	/* enable clk_tempsen */
-	clk_prepare_enable(ctz->ct->clk_tempsen);
+	cv184x_thermal_clk_enable(ctz->ct);
 
 	/* read temperature */
 	switch (ch) {
@@ -365,7 +382,7 @@ static int cv184x_read_temp(void *data, int *temperature)
 	pr_debug("ch%d temp = %d mC(0x%x)\n", ch, *temperature, result);
 
 	/* disable clk_tempsen */
-	clk_disable_unprepare(ctz->ct->clk_tempsen);
+	cv184x_thermal_clk_disable(ctz->ct);
 
 	return 0;
 }
@@ -410,12 +427,12 @@ static int cv184x_thermal_probe(struct platform_device *pdev)
 
 	ct->dev = &pdev->dev;
 	/* enable clk_tempsen */
-	clk_prepare_enable(ct->clk_tempsen);
+	cv184x_thermal_clk_enable(ct);
 
 	cv184x_thermal_init(ct);
 
 	/*disable clk_tempsen*/
-	clk_disable_unprepare(ct->clk_tempsen);
+	cv184x_thermal_clk_disable(ct);
 
 	platform_set_drvdata(pdev, ct);
 
@@ -444,7 +461,7 @@ static int cv184x_thermal_remove(struct platform_device *pdev)
 
 	cv184x_thermal_uninit(ct);
 
-	clk_disable_unprepare(ct->clk_tempsen);
+	cv184x_thermal_clk_disable(ct);
 
 	return 0;
 }
@@ -456,7 +473,7 @@ static int cv184x_thermal_suspend(struct device *dev)
 
 	cv184x_thermal_uninit(ct);
 
-	clk_disable_unprepare(ct->clk_tempsen);
+	cv184x_thermal_clk_disable(ct);
 
 	return 0;
 }
@@ -466,7 +483,7 @@ static int cv184x_thermal_resume(struct device *dev)
 	struct cv184x_thermal *ct = dev_get_drvdata(dev);
 
 	/* enable clk_tempsen */
-	clk_prepare_enable(ct->clk_tempsen);
+	cv184x_thermal_clk_enable(ct);
 
 	cv184x_thermal_init(ct);
 

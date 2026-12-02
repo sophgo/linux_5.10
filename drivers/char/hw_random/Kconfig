@@ -536,16 +536,18 @@ config HW_RANDOM_XIPHERA
 	  To compile this driver as a module, choose M here: the
 	  module will be called xiphera-trng.
 
-config HW_RANDOM_DW
-	tristate "DW Random Number Generator support"
-	depends on ARCH_CVITEK && (ARCH_CV181X || ARCH_CV184X)
+config HW_RANDOM_CVI
+	tristate "Cvitek HW Random Number Generator support"
+	depends on HAS_IOMEM && OF
 	default HW_RANDOM
 	help
-	  This driver provides kernel-side support for the DW True Random Number
-	  Generator hardware.
+	  This driver provides kernel-side support for the Hardware
+	  Random Number Generator found on Cvitek SoCs.
 
 	  To compile this driver as a module, choose M here: the
-	  module will be called dw-rng.
+	  module will be called cvi-rng.
+
+	  If unsure, say Y.
 
 endif # HW_RANDOM
 

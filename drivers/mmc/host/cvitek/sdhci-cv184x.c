@@ -845,7 +845,8 @@ void sdhci_cv184x_sd_voltage_switch(struct sdhci_host *host)
 	pr_debug("sd PWRSW 0x%x\n", readl(cvi_host->topbase + OFFSET_SD_PWRSW_CTRL));
 	cvi_host->sdio0_voltage_1_8_v = 1;
 
-	mdelay(1);
+	if (!(host->mmc->caps2 & MMC_CAP2_ALWAYS_POWER_ON))
+		mdelay(1);
 }
 
 void sdhci_cv184x_sd_voltage_restore(struct sdhci_host *host, bool bunplug)
@@ -900,6 +901,8 @@ static void sdhci_cv184x_sd_set_power(struct sdhci_host *host, unsigned char mod
 		sdhci_cv184x_sd_setup_io(host, false);
 		if (!(mmc->caps2 & MMC_CAP2_ALWAYS_POWER_ON))
 			mdelay(5);
+		else
+			mdelay(1);
 	} else if (mode == MMC_POWER_OFF) {
 		sdhci_cv184x_sd_setup_pad(host, true);
 		sdhci_cv184x_sd_setup_io(host, true);
@@ -907,6 +910,8 @@ static void sdhci_cv184x_sd_set_power(struct sdhci_host *host, unsigned char mod
 		sdhci_set_power_noreg(host, mode, vdd);
 		if (!(mmc->caps2 & MMC_CAP2_ALWAYS_POWER_ON))
 			mdelay(30);
+		else
+			mdelay(1);
 	}
 }
 

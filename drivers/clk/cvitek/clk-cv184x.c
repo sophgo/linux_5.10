@@ -360,7 +360,7 @@ static struct cv184x_hw_clock cv184x_clks[] = {
 		REG_CLK_BYP_0, 11,
 		0, -1,
 		0, -1,
-		CLK_IS_CRITICAL),
+		0),
 	CV184X_CLK(CV184X_CLK_TPU_GDMA, "clk_tpu_gdma",
 		((const char *[]) {"osc", "clk_tpll", "clk_fpll", "clk_cam0pll", "clk_mipimpll"}),
 		REG_CLK_EN_0, 12,
@@ -378,7 +378,7 @@ static struct cv184x_hw_clock cv184x_clks[] = {
 		REG_CLK_BYP_0, 13,
 		REG_CLK_SEL_0, 3,
 		REG_DIV_TPU_CLK_TPU_0, 8,
-		CLK_IS_CRITICAL),
+		0),
 	CV184X_CLK(CV184X_CLK_VIDEO_AXI, "clk_video_axi",
 		((const char *[]) {"osc", "clk_fpll", "", "clk_mpll", ""}),
 		REG_CLK_EN_0, 14,
@@ -543,6 +543,13 @@ static struct cv184x_hw_clock cv184x_clks[] = {
 		0, -1,
 		REG_DIV_RTC_CLK_SPI_NOR, 8,
 		CLK_SET_RATE_GATE),
+	/*
+	 * This is the HSPERI bus clock, not a USB-private one: SARADC (and
+	 * likely other HSPERI peripherals) sit behind the same bus, so gating
+	 * it stalls the next register access and hangs the whole SoC.  Keep
+	 * it always on; the USB gadget only needs ref/suspend/coreclkin to be
+	 * power-managed.
+	 */
 	CV184X_CLK(CV184X_CLK_USB20_BUS_EARLY, "clk_usb20_bus_early",
 		((const char *[]) {"osc", "clk_mpll"}),
 		REG_CLK_EN_0, 31,
@@ -551,7 +558,7 @@ static struct cv184x_hw_clock cv184x_clks[] = {
 		REG_CLK_BYP_0, 31,
 		0, -1,
 		REG_DIV_HSPERI_USB20_BUS_EARLY, 8,
-		CLK_SET_RATE_GATE),
+		CLK_SET_RATE_GATE | CLK_IS_CRITICAL),
 	CV184X_CLK(CV184X_CLK_USB20_SUSPEND, "clk_usb20_suspend",
 		((const char *[]) {"osc", "clk_xtal_misc"}),
 		REG_CLK_EN_1, 0,
@@ -1895,7 +1902,7 @@ static struct cv184x_hw_clock cv184x_clks[] = {
 		REG_CLK_BYP_3_FOR_RTC, 0,
 		0, -1,
 		0, -1,
-		CLK_SET_RATE_GATE),
+		CLK_IGNORE_UNUSED),
 	CV184X_CLK(CV184X_CLK_RTC_SYS_WDT, "clk_rtc_sys_wdt",
 		((const char *[]) {"rtc_32k"}),
 		REG_CLK_EN_6_FOR_RTC, 26,
@@ -1904,7 +1911,7 @@ static struct cv184x_hw_clock cv184x_clks[] = {
 		0, -1,
 		0, -1,
 		0, -1,
-		CLK_SET_RATE_GATE),
+		CLK_IGNORE_UNUSED),
 	CV184X_CLK(CV184X_CLK_RTC_SYS_IRRX, "clk_rtc_sys_irrx",
 		((const char *[]) {"osc", "clk_rtc_sys"}),		//double check
 		REG_CLK_EN_6_FOR_RTC, 27,

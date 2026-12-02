@@ -5320,7 +5320,7 @@ int stmmac_resume(struct device *dev)
 	phylink_mac_change(priv->phylink, true);
 
 	netif_device_attach(ndev);
-	if (ndev->phydev)
+	if (!priv->phylink && ndev->phydev)
 		phy_start(ndev->phydev);
 
 	return 0;

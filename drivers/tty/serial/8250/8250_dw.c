@@ -329,26 +329,40 @@ dw8250_do_pm(struct uart_port *port, unsigned int state, unsigned int old)
 static void dw8250_set_termios(struct uart_port *p, struct ktermios *termios,
 			       struct ktermios *old)
 {
-	unsigned long newrate = tty_termios_baud_rate(termios) * 16;
+	unsigned int baud = tty_termios_baud_rate(termios);
+	unsigned long newrate = baud * 16;
 	struct dw8250_data *d = to_dw8250_data(p->private_data);
 	long rate;
-	int ret;
+	int ret = 0;
 
 	clk_disable_unprepare(d->clk);
 	rate = clk_round_rate(d->clk, newrate);
 	if (rate > 0) {
 		/*
-		 * Premilinary set the uartclk to the new clock rate so the
-		 * clock update event handler caused by the clk_set_rate()
-		 * calling wouldn't actually update the UART divisor since
-		 * we about to do this anyway.
+		 * Set the reference clock and only then adopt its *actual* rate
+		 * (never a value that was merely predicted before the change).
+		 * A clk-notifier worker will block in serial8250_update_uartclk()
+		 * on the tty termios_rwsem held across this set_termios, so it
+		 * cannot apply a stale/half rate mid-flight -- which used to make
+		 * a 19200 request come out as ~9600 (uartclk left at the previous
+		 * rate, divisor forced to 1). See the clk race history in
+		 * dw8250_clk_notifier_cb().
 		 */
-		swap(p->uartclk, rate);
 		ret = clk_set_rate(d->clk, newrate);
-		if (ret)
-			swap(p->uartclk, rate);
+		if (!ret)
+			p->uartclk = clk_get_rate(d->clk);
 	}
 	clk_prepare_enable(d->clk);
+
+	/*
+	 * Diagnostic for the historical clk race: if the reference clock ended
+	 * up too low to reach the requested baud, the generic 8250 code will
+	 * silently clamp it (e.g. 19200 -> ~9600). Make that loud instead.
+	 */
+	if (baud && p->uartclk / 16 < baud - baud / 16)
+		dev_warn_ratelimited(p->dev,
+				     "uartclk %u too low for baud %u (round=%ld set_rate=%d): baud clamped to ~%u\n",
+				     p->uartclk, baud, rate, ret, p->uartclk / 16);
 
 	p->status &= ~UPSTAT_AUTOCTS;
 	if (termios->c_cflag & CRTSCTS)

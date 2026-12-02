@@ -2729,12 +2729,30 @@ void serial8250_update_uartclk(struct uart_port *port, unsigned int uartclk)
 	if (port->uartclk == uartclk)
 		goto out_lock;
 
-	port->uartclk = uartclk;
-
-	if (!tty_port_initialized(&port->state->port))
+	if (!tty_port_initialized(&port->state->port)) {
+		port->uartclk = uartclk;
 		goto out_lock;
+	}
 
 	termios = &port->state->port.tty->termios;
+
+	/*
+	 * Reject a spurious/coupled asynchronous reference-clock event that
+	 * cannot sustain the currently configured baud. Applying it here would
+	 * make serial8250_get_baud_rate() silently clamp the baud (e.g. a 19200
+	 * port down to ~9600 == uartclk/16) and corrupt a valid setting that the
+	 * real set_termios already programmed. Keep the existing divisor and
+	 * uartclk instead.
+	 */
+	baud = tty_termios_baud_rate(termios);
+	if (baud && uartclk / 16 < baud - baud / 16) {
+		dev_warn_ratelimited(port->dev,
+				     "ignoring async uartclk=%u: cannot sustain baud %u, keeping current divisor\n",
+				     uartclk, baud);
+		goto out_lock;
+	}
+
+	port->uartclk = uartclk;
 
 	baud = serial8250_get_baud_rate(port, termios, NULL);
 	quot = serial8250_get_divisor(port, baud, &frac);

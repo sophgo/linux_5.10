@@ -171,6 +171,15 @@ config FB_TFT_ST7789V
 
 	  Say Y if you have such a display that utilizes this controller.
 
+config FB_TFT_ST7789T_LS028IP056B
+	tristate "FB driver for the ST7789T + LS028IP056B LCD panel"
+	depends on FB_TFT
+	help
+	  Framebuffer support for the ST7789T + LS028IP056B SPI LCD panel
+	  (240x320, RGB565).
+
+	  Say Y if you have such a display that utilizes this controller.
+
 config FB_TFT_TINYLCD
 	tristate "FB driver for tinylcd.com display"
 	depends on FB_TFT

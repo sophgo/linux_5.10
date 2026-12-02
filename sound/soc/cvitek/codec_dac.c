@@ -407,6 +407,7 @@ static long dac_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	struct cvi_vol_ctrl vol;
 	u32 val;
 	u32 temp;
+	bool locked = false;
 
 	if (argp) {
 		if (!copy_from_user(&val, argp, sizeof(val))) {
@@ -414,6 +415,7 @@ static long dac_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 				pr_debug("cvitekadac: signal arrives while waiting for lock\n");
 				return -EINTR;
 			}
+			locked = true;
 		} else
 			return -EFAULT;
 	}
@@ -452,7 +454,7 @@ static long dac_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case ACODEC_SET_DACL_VOL:
 		pr_debug("dac: ACODEC_SET_DACL_VOL\n");
 		if (copy_from_user(&vol, argp, sizeof(vol))) {
-			if (mutex_is_locked(&dac->mutex))
+			if (locked)
 				mutex_unlock(&dac->mutex);
 
 			return -EFAULT;
@@ -476,8 +478,11 @@ static long dac_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	case ACODEC_SET_DACR_VOL:
 		pr_debug("dac: ACODEC_SET_DACR_VOL\n");
-		if (copy_from_user(&vol, argp, sizeof(vol)))
+		if (copy_from_user(&vol, argp, sizeof(vol))) {
+			if (locked)
+				mutex_unlock(&dac->mutex);
 			return -EFAULT;
+		}
 
 		if (vol.vol_ctrl_mute == 1) {
 			temp = dac_read_reg(dac->base_addr, AUDIO_PHY_TXDAC_ANA2);
@@ -579,7 +584,7 @@ static long dac_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	}
 
-	if (mutex_is_locked(&dac->mutex))
+	if (locked)
 		mutex_unlock(&dac->mutex);
 
 	return 0;

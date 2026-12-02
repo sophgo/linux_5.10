@@ -1736,8 +1736,10 @@ static bool sdhci_send_command_retry(struct sdhci_host *host,
 		}
 
 		spin_unlock_irqrestore(&host->lock, flags);
-
-		usleep_range(1000, 1250);
+		if (!(host->mmc->caps2 & MMC_CAP2_ALWAYS_POWER_ON))
+			usleep_range(1000, 1250);
+		else
+			usleep_range(200, 250);
 
 		present = host->mmc->ops->get_cd(host->mmc);
 

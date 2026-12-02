@@ -76,7 +76,7 @@ enum codec_cmd {
 };
 
 struct cvi_vol_ctrl {
-	/* volume control, adc range: 0x00~0x1f, 0x17F:mute. dac range: 0x00~0x0f, 0x0f:mute */
+	/* volume control index, adc range: 0~48 (0dB~48dB), dac range: 0~32 */
 	unsigned int vol_ctrl;
 	/* adc/dac mute control, 1:mute, 0:unmute */
 	unsigned int vol_ctrl_mute;

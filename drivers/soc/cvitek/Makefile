@@ -13,7 +13,6 @@ obj-$(CONFIG_CVI_FAST_IMAGE)	+= fast_image/
 obj-$(CONFIG_CVI_MON)	+= mon/
 obj-$(CONFIG_CVI_PWM)	+= pwm/
 obj-$(CONFIG_CVI_RTC)	+= rtc/
-obj-$(CONFIG_CVI_TRNG)	+= trng/
 obj-$(CONFIG_CVI_WDT)	+= wdt/
 obj-$(CONFIG_CVI_OSAL)	+= osal/
 obj-$(CONFIG_CVI_BASE)	+= base/

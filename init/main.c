@@ -93,6 +93,7 @@
 #include <linux/proc_ns.h>
 #include <linux/io.h>
 #include <linux/cache.h>
+#include <linux/clk.h>
 #include <linux/rodata_test.h>
 #include <linux/jump_label.h>
 #include <linux/mem_encrypt.h>
@@ -1342,9 +1343,8 @@ static void __init do_pre_smp_initcalls(void)
 static int run_init_process(const char *init_filename)
 {
 	const char *const *p;
-	u16 *t_addr = ioremap((unsigned long)(&time_records->kernel_run_init_start), 4);
-	*t_addr = read_time_ms();
-	iounmap(t_addr);
+	struct clk *tpu_clk, *tpu_sys_clk;
+	void __iomem *t_addr;
 
 	argv_init[0] = init_filename;
 	pr_info("Run %s as init process\n", init_filename);
@@ -1356,6 +1356,37 @@ static int run_init_process(const char *init_filename)
 		pr_debug("    %s\n", *p);
 
 	early_time_log(__func__);
+
+	/*
+	 * time_records lives in TPU memory clocked by clk_tpu and clk_tpu_sys.
+	 * Both clocks may be gated when the TPU is idle; enable them around the
+	 * write or the MMIO access would stall the bus.
+	 */
+	tpu_clk = clk_get_sys(NULL, "clk_tpu");
+	if (IS_ERR(tpu_clk))
+		tpu_clk = clk_get(NULL, "clk_tpu");
+	tpu_sys_clk = clk_get_sys(NULL, "clk_tpu_sys");
+	if (IS_ERR(tpu_sys_clk))
+		tpu_sys_clk = clk_get(NULL, "clk_tpu_sys");
+
+	if (!IS_ERR(tpu_clk) && !IS_ERR(tpu_sys_clk)) {
+		clk_prepare_enable(tpu_sys_clk);
+		clk_prepare_enable(tpu_clk);
+		t_addr = ioremap(TIME_RECORDS_ADDR +
+				 offsetof(struct _time_records,
+					  kernel_run_init_start), 2);
+		if (t_addr) {
+			writew((u16)read_time_ms(), t_addr);
+			iounmap(t_addr);
+		}
+		clk_disable_unprepare(tpu_clk);
+		clk_disable_unprepare(tpu_sys_clk);
+	}
+	if (!IS_ERR(tpu_clk))
+		clk_put(tpu_clk);
+	if (!IS_ERR(tpu_sys_clk))
+		clk_put(tpu_sys_clk);
+
 	return kernel_execve(init_filename, argv_init, envp_init);
 }
 
