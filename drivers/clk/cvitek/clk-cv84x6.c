@@ -1360,7 +1360,7 @@ static struct cv_composite_clock cv84x6_clks[] = {
 	CV_COMPOSITE_CLK(CV84X6_CLK_CAN, "clk_can",
 			((const char *[]) { "clk_fpll0" }),
 			REG_CLK_EN_3, 21,
-			REG_DIV_CLK_CAN, 16, 8, 20,
+			REG_DIV_CLK_CAN, 16, 8, 25,
 			REG_UNEXIST, 0, 0, 0,
 			REG_UNEXIST, 0,
 			REG_UNEXIST, 0,
