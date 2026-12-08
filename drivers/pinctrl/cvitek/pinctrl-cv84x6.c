@@ -328,6 +328,7 @@ static const unsigned int sd1_pwr_gpio_pins[] = { G3_PIN_BASE + 21 };
 
 /* PWR domain groups */
 static const unsigned int pwr_uart_pins[] = { G7_PIN_BASE + 0, G7_PIN_BASE + 1 };
+static const unsigned int pwr_on_gpio_pins[] = { G8_PIN_BASE + 1 };
 static const unsigned int pwr_iic_pins[] = { G8_PIN_BASE + 7, G8_PIN_BASE + 8 };
 static const unsigned int pwr_spinor_pins[] = { G8_PIN_BASE + 9, G8_PIN_BASE + 10,
 						G8_PIN_BASE + 11, G8_PIN_BASE + 12,
@@ -427,6 +428,7 @@ static const u8 sd0_grp_mux[] = { 0, 0 };
 static const u8 sd1_grp_mux[] = { 0, 0 };
 static const u8 sd1_pwr_gpio_grp_mux[] = { 3 };
 static const u8 pwr_uart_grp_mux[] = { 0, 0 };
+static const u8 pwr_on_gpio_grp_mux[] = { 3 };
 static const u8 pwr_iic_grp_mux[] = { 0, 0 };
 static const u8 pwr_spinor_grp_mux[] = { 0, 0, 0, 0, 0, 0 };
 static const u8 fantach0_grp_mux[] = { 0 };
@@ -507,6 +509,7 @@ static const struct cv84x6_pin_group cv84x6_groups[] = {
 	GRP(sd1_grp, sd1_pins, sd1_grp_mux),
 	GRP(sd1_pwr_gpio_grp, sd1_pwr_gpio_pins, sd1_pwr_gpio_grp_mux),
 	GRP(pwr_uart_grp, pwr_uart_pins, pwr_uart_grp_mux),
+	GRP(pwr_on_gpio_grp, pwr_on_gpio_pins, pwr_on_gpio_grp_mux),
 	GRP(pwr_iic_grp, pwr_iic_pins, pwr_iic_grp_mux),
 	GRP(pwr_spinor_grp, pwr_spinor_pins, pwr_spinor_grp_mux),
 	GRP(fantach0_grp, fantach0_pin, fantach0_grp_mux),
@@ -581,6 +584,7 @@ FUNC_GROUPS(sd0, "sd0_grp");
 FUNC_GROUPS(sd1, "sd1_grp");
 FUNC_GROUPS(sd1_pwr_gpio, "sd1_pwr_gpio_grp");
 FUNC_GROUPS(pwr_uart, "pwr_uart_grp");
+FUNC_GROUPS(pwr_on_gpio, "pwr_on_gpio_grp");
 FUNC_GROUPS(pwr_iic, "pwr_iic_grp");
 FUNC_GROUPS(pwr_spinor, "pwr_spinor_grp");
 FUNC_GROUPS(fantach0, "fantach0_grp");
@@ -658,6 +662,7 @@ static const struct cv84x6_pmx_func cv84x6_functions[] = {
 	PMX_FUNC(sd1),
 	PMX_FUNC(sd1_pwr_gpio),
 	PMX_FUNC(pwr_uart),
+	PMX_FUNC(pwr_on_gpio),
 	PMX_FUNC(pwr_iic),
 	PMX_FUNC(pwr_spinor),
 	PMX_FUNC(fantach0),
