@@ -368,15 +368,7 @@ static unsigned int dw_wdt_status(struct watchdog_device *wdd)
 
 static int dw_wdt_stop(struct watchdog_device *wdd)
 {
-	struct dw_wdt *dw_wdt = to_dw_wdt(wdd);
-
-	if (!dw_wdt->rst) {
-		set_bit(WDOG_HW_RUNNING, &wdd->status);
-		return 0;
-	}
-
-	reset_control_assert(dw_wdt->rst);
-	reset_control_deassert(dw_wdt->rst);
+	(void)wdd;
 
 	return 0;
 }
