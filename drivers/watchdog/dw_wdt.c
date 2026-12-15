@@ -422,19 +422,13 @@ static unsigned int dw_wdt_status(struct watchdog_device *wdd)
 
 static int dw_wdt_stop(struct watchdog_device *wdd)
 {
+#ifdef CONFIG_ARCH_CV84X6
 	struct dw_wdt *dw_wdt = to_dw_wdt(wdd);
 
-#ifdef CONFIG_ARCH_CV84X6
 	/* disabling the TOP gate emulates stopping */
 	dw_wdt_set_reset_gates(dw_wdt, false);
 #else
-	if (!dw_wdt->rst) {
-		set_bit(WDOG_HW_RUNNING, &wdd->status);
-		return 0;
-	}
-
-	reset_control_assert(dw_wdt->rst);
-	reset_control_deassert(dw_wdt->rst);
+	(void)wdd;
 #endif
 
 	return 0;
