@@ -26,6 +26,7 @@
 #include <linux/of.h>
 #include <linux/pm.h>
 #include <linux/platform_device.h>
+#include <linux/reboot.h>
 #include <linux/reset.h>
 #include <linux/watchdog.h>
 #include <linux/debugfs.h>
@@ -90,6 +91,7 @@ struct dw_wdt {
 	enum dw_wdt_rmod	rmod;
 	struct dw_wdt_timeout	timeouts[DW_WDT_NUM_TOPS];
 	struct watchdog_device	wdd;
+	struct notifier_block	reboot_nb;
 	struct reset_control	*rst;
 	/* Save/restore */
 	u32			control;
@@ -329,6 +331,34 @@ static void dw_wdt_arm_system_reset(struct dw_wdt *dw_wdt)
 	writel(val, dw_wdt->regs + WDOG_CONTROL_REG_OFFSET);
 }
 
+static int dw_wdt_reboot(struct notifier_block *nb, unsigned long action, void *data)
+{
+	struct dw_wdt *dw_wdt = container_of(nb, struct dw_wdt, reboot_nb);
+	unsigned int timeout;
+
+	if (action != SYS_RESTART)
+		return NOTIFY_DONE;
+
+	if (!dw_wdt_is_enabled(dw_wdt)) {
+		timeout = dw_wdt->wdd.timeout;
+		if (!timeout)
+			timeout = DW_WDT_DEFAULT_SECONDS;
+		clear_bit(WDOG_ACTIVE, &dw_wdt->wdd.status);
+		dw_wdt_set_timeout(&dw_wdt->wdd, timeout);
+		writel(WDOG_COUNTER_RESTART_KICK_VALUE,
+		       dw_wdt->regs + WDOG_COUNTER_RESTART_REG_OFFSET);
+		dw_wdt_arm_system_reset(dw_wdt);
+	} else {
+		writel(WDOG_COUNTER_RESTART_KICK_VALUE,
+		       dw_wdt->regs + WDOG_COUNTER_RESTART_REG_OFFSET);
+	}
+	pr_emerg("dw_wdt: re-armed for reboot cr=%x cnt=%x\n",
+		 readl(dw_wdt->regs + WDOG_CONTROL_REG_OFFSET),
+		 readl(dw_wdt->regs + WDOG_CURRENT_COUNT_REG_OFFSET));
+
+	return NOTIFY_DONE;
+}
+
 static int dw_wdt_start(struct watchdog_device *wdd)
 {
 	struct dw_wdt *dw_wdt = to_dw_wdt(wdd);
@@ -347,15 +377,7 @@ static unsigned int dw_wdt_status(struct watchdog_device *wdd)
 
 static int dw_wdt_stop(struct watchdog_device *wdd)
 {
-	struct dw_wdt *dw_wdt = to_dw_wdt(wdd);
-
-	if (!dw_wdt->rst) {
-		set_bit(WDOG_HW_RUNNING, &wdd->status);
-		return 0;
-	}
-
-	reset_control_assert(dw_wdt->rst);
-	reset_control_deassert(dw_wdt->rst);
+	(void)wdd;
 
 	return 0;
 }
@@ -731,6 +753,14 @@ static int dw_wdt_drv_probe(struct platform_device *pdev)
 	if (ret)
 		goto out_disable_pclk;
 
+	dw_wdt->reboot_nb.notifier_call = dw_wdt_reboot;
+	dw_wdt->reboot_nb.priority = INT_MIN;
+	ret = register_reboot_notifier(&dw_wdt->reboot_nb);
+	if (ret) {
+		watchdog_unregister_device(wdd);
+		goto out_disable_pclk;
+	}
+
 	dw_wdt_dbgfs_init(dw_wdt);
 
 	return 0;
@@ -749,6 +779,7 @@ static int dw_wdt_drv_remove(struct platform_device *pdev)
 
 	dw_wdt_dbgfs_clear(dw_wdt);
 
+	unregister_reboot_notifier(&dw_wdt->reboot_nb);
 	watchdog_unregister_device(&dw_wdt->wdd);
 	reset_control_assert(dw_wdt->rst);
 	clk_disable_unprepare(dw_wdt->pclk);

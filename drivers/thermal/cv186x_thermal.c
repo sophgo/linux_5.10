@@ -8,6 +8,7 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -283,9 +284,10 @@ static void __maybe_unused clrsetbits(void __iomem *reg, u32 clrval,
 }
 
 struct cv186x_thermal_zone {
-    unsigned int ch;
-    void __iomem *base;
-    struct cv186x_thermal *ct;
+	unsigned int ch;
+	void __iomem *base;
+	struct cv186x_thermal *ct;
+	struct thermal_zone_device *tz;
 };
 
 struct cv186x_thermal {
@@ -295,6 +297,8 @@ struct cv186x_thermal {
 	int calib_f[3];	/* signed F correction value */
 	int calib_s[3];	/* signed S correction value */
 	bool calib_valid;	/* true if calib reg data is usable */
+	int manual_off[2][3];	/* [mode][ch] manual calib in degC, >0 = reads high */
+	bool manual_valid;	/* true if 0x27100088 holds a programmed table */
 };
 
 static void __iomem *rtc_en_thm; 
@@ -302,6 +306,30 @@ static void __iomem *hw_thm;
 
 /* shadow reg for 0x27100080 */
 #define TS_CALIB_BASE_ADDR	0x27100080
+
+/* manual calibration shadow reg: OTP2 segment1 addr 2 */
+#define TS_MANUAL_CALIB_ADDR	0x27100088
+
+/* OTP config: power-down standby (PDSTB) control for shadow reg access */
+#define OTP_CFG_BASE_ADDR	0x27101280
+#define OTP_CFG_BUSY_OFF	0x20
+#define OTP_CFG_PDSTB_OFF	0x24
+#define OTP_CFG_BUSY_ACTIVE	BIT(0)
+#define OTP_CFG_BUSY_SLEEP	(BIT(2) | BIT(3))
+#define OTP_CFG_PDSTB_ACTIVE	BIT(0)
+
+/* manual calib 0x27100088: 6 x 5bit sign-magnitude, normal then high-power, bit31 valid */
+#define TS_MANUAL_SIGN		BIT(4)
+#define TS_MANUAL_MAGN_MASK	0xf
+#define TS_MANUAL_VALID		BIT(31)
+
+static const int manual_k[3] = { 3757, 3563, 3729 };
+static const int manual_b[3] = { 2787900, 2593700, 2781100 };
+
+static int calib_mode;
+module_param(calib_mode, int, 0644);
+MODULE_PARM_DESC(calib_mode,
+		 "junction temp calibration table: 0=normal (default), 1=high-power");
 
 /* calibration: k = 60.5 / k_base,  b_base in millidegrees */
 /*   TS1: k_base=161 b_base=-278.72   TS2: k_base=168 b_base=-263.56
@@ -317,14 +345,50 @@ static int sign_ext(u8 val)
 	return (val & BIT(7)) ? -(val & 0x7f) : (val & 0x7f);
 }
 
+/* manual_field() - extract one 5-bit sign-magnitude field */
+static int manual_field(u32 reg, int idx)
+{
+	u32 f = (reg >> (5 * idx)) & 0x1f;
+
+	return (f & TS_MANUAL_SIGN) ? -(int)(f & TS_MANUAL_MAGN_MASK)
+				    : (int)(f & TS_MANUAL_MAGN_MASK);
+}
+
+/* OTP power-down standby ctrl: PDSTB=1 active, PDSTB=0 power saving */
+static int cv186x_otp_power_switch(void __iomem *cfg, int on)
+{
+	unsigned long timeout;
+	u32 busy_mask;
+
+	if (on) {
+		/* already active */
+		if (readl(cfg + OTP_CFG_PDSTB_OFF) & OTP_CFG_PDSTB_ACTIVE)
+			return 0;
+		writel(OTP_CFG_PDSTB_ACTIVE, cfg + OTP_CFG_PDSTB_OFF);
+		busy_mask = OTP_CFG_BUSY_ACTIVE;
+	} else {
+		writel(0, cfg + OTP_CFG_PDSTB_OFF);
+		busy_mask = OTP_CFG_BUSY_SLEEP;
+	}
+
+	timeout = jiffies + HZ;
+	while (readl(cfg + OTP_CFG_BUSY_OFF) & busy_mask) {
+		if (time_after(jiffies, timeout))
+			return -ETIMEDOUT;
+	}
+
+	return 0;
+}
+
 static int cv186x_calc_calib(struct cv186x_thermal *ct)
 {
 	void __iomem *calib_base;
-	u32 f_reg, s_reg;
+	void __iomem *otp_cfg;
+	u32 f_reg, s_reg, m_reg = 0;
 	int f_val[3], s_val[3];
 	int i;
 
-	calib_base = ioremap(TS_CALIB_BASE_ADDR, 0x8);
+	calib_base = ioremap(TS_CALIB_BASE_ADDR, 0xc);
 	if (!calib_base) {
 		dev_warn(ct->dev, "cannot map calib regs, calibration disabled\n");
 		for (i = 0; i < 3; i++)
@@ -332,8 +396,33 @@ static int cv186x_calc_calib(struct cv186x_thermal *ct)
 		return 0;
 	}
 
+	otp_cfg = ioremap(OTP_CFG_BASE_ADDR, 0x28);
+	if (!otp_cfg) {
+		dev_warn(ct->dev, "cannot map otp cfg regs, calibration disabled\n");
+		iounmap(calib_base);
+		for (i = 0; i < 3; i++)
+			ct->calib_f[i] = ct->calib_s[i] = 0;
+		return 0;
+	}
+
+	/* OTP shadow reg read requires OTP to be out of power-saving mode */
+	if (cv186x_otp_power_switch(otp_cfg, 1)) {
+		dev_warn(ct->dev, "failed to exit otp power saving, calibration disabled\n");
+		iounmap(otp_cfg);
+		iounmap(calib_base);
+		for (i = 0; i < 3; i++)
+			ct->calib_f[i] = ct->calib_s[i] = 0;
+		return 0;
+	}
+
 	f_reg = readl(calib_base);
 	s_reg = readl(calib_base + 4);
+	m_reg = readl(calib_base + 8);
+
+	/* back to power-saving mode */
+	cv186x_otp_power_switch(otp_cfg, 0);
+
+	iounmap(otp_cfg);
 	iounmap(calib_base);
 
 	for (i = 0; i < 3; i++) {
@@ -353,6 +442,31 @@ static int cv186x_calc_calib(struct cv186x_thermal *ct)
 			60500 / calib_k_base[i] / 1000, 60500 / calib_k_base[i] % 1000,
 			calib_b_base[i]);
 	}
+
+	ct->manual_valid = !!(m_reg & TS_MANUAL_VALID);
+	if (m_reg == 0xffffffff) {
+		/* all bits set: OTP did not answer */
+		dev_warn(ct->dev, "manual calib reads 0xffffffff, disabled\n");
+		ct->manual_valid = false;
+	}
+	for (i = 0; i < 3; i++) {
+		ct->manual_off[0][i] = manual_field(m_reg, i);
+		ct->manual_off[1][i] = manual_field(m_reg, 3 + i);
+	}
+
+	if (ct->manual_valid)
+		dev_info(ct->dev,
+			 "manual calib 0x%08x: normal=%d/%d/%d high=%d/%d/%d\n",
+			 m_reg, ct->manual_off[0][0], ct->manual_off[0][1],
+			 ct->manual_off[0][2], ct->manual_off[1][0],
+			 ct->manual_off[1][1], ct->manual_off[1][2]);
+	else
+		dev_info(ct->dev,
+			 "manual calib not programmed (0x%08x), disabled\n", m_reg);
+
+	if (ct->manual_valid && ct->calib_valid)
+		dev_info(ct->dev,
+			 "both manual and FT calibration present, manual takes precedence, FT F/S ignored\n");
 
 	return 0;
 }
@@ -437,6 +551,28 @@ static void array_sort(int *arr, size_t num)
 	}
 }
 
+/* manual path: own base curve, subtract per-channel offset, independent of F/S */
+static int calc_temp_manual(struct cv186x_thermal *ct, const int *raw)
+{
+	int mode = (calib_mode == 1) ? 1 : 0;
+	int temps[3];
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		int t = (raw[i] * manual_k[i] - manual_b[i]) / 10;
+
+		temps[i] = t - ct->manual_off[mode][i] * 1000;
+		pr_debug("  ts%d: raw=%d t=%d off=%d -> %d\n",
+			 i + 1, raw[i], t, ct->manual_off[mode][i], temps[i]);
+	}
+
+	/* TS2 (ch1) is not used; report the lower of TS1 and TS3 */
+	pr_debug("calc temp: manual mode=%d min(ts1,ts3)=%d\n", mode,
+		 temps[0] < temps[2] ? temps[0] : temps[2]);
+
+	return temps[0] < temps[2] ? temps[0] : temps[2];
+}
+
 static int calc_temp(struct cv186x_thermal *ct, int ts1, int ts2, int ts3)
 {
 	static const int fallback_k[3] = { 3758, 3601, 3689 };
@@ -446,12 +582,16 @@ static int calc_temp(struct cv186x_thermal *ct, int ts1, int ts2, int ts3)
 	int idx = 0;
 	int i;
 
+	/* manual calibration takes precedence */
+	if (ct->manual_valid)
+		return calc_temp_manual(ct, raw);
+
 	pr_debug("calc temp: raw=(%d,%d,%d) calib_f=(%d,%d,%d) calib_s=(%d,%d,%d)\n",
 		 ts1, ts2, ts3,
 		 ct->calib_f[0], ct->calib_f[1], ct->calib_f[2],
 		 ct->calib_s[0], ct->calib_s[1], ct->calib_s[2]);
 
-	/* no calibration: use fallback constants, simple median of 3 */
+	/* no calibration: fallback constants, report the lower of TS1 and TS3 */
 	if (!ct->calib_valid) {
 		for (i = 0; i < 3; i++) {
 			temps[idx++] = (raw[i] * fallback_k[i] - fallback_b[i]) / 10;
@@ -460,9 +600,9 @@ static int calc_temp(struct cv186x_thermal *ct, int ts1, int ts2, int ts3)
 				 fallback_k[i] / 10, fallback_k[i] % 10,
 				 fallback_b[i] / 10, temps[i]);
 		}
-		array_sort(temps, 3);
-		pr_debug("calc temp: fallback median=#1:%d\n", temps[1]);
-		return temps[1];
+		pr_debug("calc temp: fallback min(ts1,ts3)=%d\n",
+			 temps[0] < temps[2] ? temps[0] : temps[2]);
+		return temps[0] < temps[2] ? temps[0] : temps[2];
 	}
 
 	for (i = 0; i < 3; i++) {
@@ -563,8 +703,43 @@ static int cv186x_read_temp(void *data, int *temperature)
 	return 0;
 }
 
+static int cv186x_thermctl_get_trend(void *data, int trip,
+				    enum thermal_trend *trend)
+{
+	struct cv186x_thermal_zone *zone = data;
+	struct thermal_zone_device *tz = zone->tz;
+	int trip_temp, temp, last_temp, hyst = 0, ret;
+
+	if (!tz)
+		return -EINVAL;
+
+	ret = tz->ops->get_trip_temp(zone->tz, trip, &trip_temp);
+	if (ret)
+		return ret;
+
+	if (tz->ops->get_trip_hyst)
+		tz->ops->get_trip_hyst(tz, trip, &hyst);
+
+	temp = READ_ONCE(tz->temperature);
+	last_temp = READ_ONCE(tz->last_temperature);
+
+	if (temp > trip_temp) {
+		if (temp >= last_temp)
+			*trend = THERMAL_TREND_RAISING;
+		else
+			*trend = THERMAL_TREND_STABLE;
+	} else if (temp < (trip_temp - hyst)) {
+		*trend = THERMAL_TREND_DROPPING;
+	} else {
+		*trend = THERMAL_TREND_STABLE;
+	}
+
+	return 0;
+}
+
 static const struct thermal_zone_of_device_ops cv186x_thermal_ops = {
-    .get_temp = cv186x_read_temp,
+	.get_temp = cv186x_read_temp,
+	.get_trend = cv186x_thermctl_get_trend,
 };
 
 static const struct of_device_id cv186x_thermal_of_match[] = {
@@ -637,6 +812,8 @@ static int cv186x_thermal_probe(struct platform_device *pdev)
             dev_err(&pdev->dev, "failed to register thermal zone %d\n", i);
             return PTR_ERR(tz);
         }
+
+	ctz->tz = tz;
     }
 
     return 0;
