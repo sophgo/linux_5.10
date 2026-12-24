@@ -43,6 +43,8 @@ struct adau1372 {
 	void (*switch_mode)(struct device *dev);
 	bool use_pll;
 	bool enabled;
+	bool xtal_dis;
+	u32 sout_source_0_1;
 
 	struct snd_pcm_hw_constraint_list rate_constraints;
 	unsigned int slot_width;
@@ -945,6 +947,9 @@ static void adau1372_set_power(struct adau1372 *adau1372, bool enable)
 	if (enable) {
 		unsigned int clk_ctrl = ADAU1372_CLK_CTRL_MCLK_EN;
 
+		if (adau1372->xtal_dis)
+			clk_ctrl |= ADAU1372_CLK_CTRL_XTAL_DIS;
+
 		clk_prepare_enable(adau1372->mclk);
 		if (adau1372->pd_gpio)
 			gpiod_set_value(adau1372->pd_gpio, 0);
@@ -964,7 +969,8 @@ static void adau1372_set_power(struct adau1372 *adau1372, bool enable)
 		}
 
 		regmap_update_bits(adau1372->regmap, ADAU1372_REG_CLK_CTRL,
-			ADAU1372_CLK_CTRL_MCLK_EN | ADAU1372_CLK_CTRL_CLKSRC,
+			ADAU1372_CLK_CTRL_MCLK_EN | ADAU1372_CLK_CTRL_CLKSRC |
+			(adau1372->xtal_dis ? ADAU1372_CLK_CTRL_XTAL_DIS : 0),
 			clk_ctrl);
 
 		regcache_sync(adau1372->regmap);
@@ -1056,11 +1062,17 @@ static int adau1372_set_bias_level(struct snd_soc_component *component,
 		 *    to cache; without it the serial port / internal clocks stay off
 		 *    and no audio data flows. Must precede everything else. */
 		regmap_update_bits(adau1372->regmap, ADAU1372_REG_CLK_CTRL,
-			ADAU1372_CLK_CTRL_MCLK_EN, ADAU1372_CLK_CTRL_MCLK_EN);
+			ADAU1372_CLK_CTRL_MCLK_EN |
+			(adau1372->xtal_dis ? ADAU1372_CLK_CTRL_XTAL_DIS : 0),
+			ADAU1372_CLK_CTRL_MCLK_EN |
+			(adau1372->xtal_dis ? ADAU1372_CLK_CTRL_XTAL_DIS : 0));
 
 		/* 2. Full codec init sequence straight to silicon (cache_bypass is on
 		 *    so these regmap_writes hit the chip, not the cache). */
 		adau1372_reg_init(adau1372->regmap);
+		/* reg_init defaults to the X2 serial loopback; honor the board. */
+		regmap_write(adau1372->regmap, ADAU1372_REG_SOUT_SOURCE_0_1,
+			     adau1372->sout_source_0_1);
 
 		/* 3. reg_init resets SAI1=0x00, dropping the BCLK_TDMC|BCLKRATE bits
 		 *    that hw_params set for 16-bit slots. Restore SAI0/SAI1 from the
@@ -1197,11 +1209,8 @@ static void adau1372_reg_init(struct regmap *regmap)
 	regmap_write(regmap, ADAU1372_REG_MODE_MP(1), 0x00);
 	regmap_write(regmap, ADAU1372_REG_MODE_MP(4), 0x11);
 	regmap_write(regmap, ADAU1372_REG_MODE_MP(5), 0x10);
-#if defined(CONFIG_SND_SOC_CV1835_USE_AUDIO_PLL)
-	regmap_write(regmap, ADAU1372_REG_MODE_MP(6), 0x11); /* PUSH DOWN */
-#else
-	regmap_write(regmap, ADAU1372_REG_MODE_MP(6), 0x12); /* CLOCKOUT */
-#endif
+	/* 0x00 = ADC_SDATA1 (Serial Output 1); CLKOUT/PUSH-DOWN disable it */
+	regmap_write(regmap, ADAU1372_REG_MODE_MP(6), 0x00);
 	regmap_write(regmap, ADAU1372_REG_PB_VOL_SET, 0x10);
 	regmap_write(regmap, ADAU1372_REG_PB_VOL_CONV, 0x87);
 	regmap_write(regmap, ADAU1372_REG_DEBOUNCE_MODE, 0x03);
@@ -1247,6 +1256,12 @@ int adau1372_probe(struct device *dev, struct regmap *regmap,
 
 	adau1372->switch_mode = switch_mode;
 	adau1372->dev = dev;
+	/* Board may run from an external MCLK only (no crystal). */
+	adau1372->xtal_dis = device_property_read_bool(dev, "adi,xtal-dis");
+	/* Default keeps the X2 internal-board serial loopback (0x98). */
+	if (device_property_read_u32(dev, "adi,sout-source-0-1",
+				     &adau1372->sout_source_0_1))
+		adau1372->sout_source_0_1 = 0x98;
 	adau1372->rate_constraints.list = adau1372_rates;
 	adau1372->rate_constraints.count = ARRAY_SIZE(adau1372_rates);
 	adau1372->rate_constraints.mask = ADAU1372_RATE_MASK_TDM2;
@@ -1291,13 +1306,19 @@ int adau1372_probe(struct device *dev, struct regmap *regmap,
 	regcache_cache_only(regmap, true);
 #endif
 	regmap_update_bits(regmap, ADAU1372_REG_CLK_CTRL,
-		ADAU1372_CLK_CTRL_CC_MDIV|ADAU1372_CLK_CTRL_MCLK_EN, clk_ctrl|0x01);
+		ADAU1372_CLK_CTRL_CC_MDIV | ADAU1372_CLK_CTRL_MCLK_EN |
+		(adau1372->xtal_dis ? ADAU1372_CLK_CTRL_XTAL_DIS : 0),
+		clk_ctrl | 0x01 |
+		(adau1372->xtal_dis ? ADAU1372_CLK_CTRL_XTAL_DIS : 0));
 	/*
 	 * No pinctrl support yet, put the multi-purpose pins in the most
 	 * sensible mode for general purpose CODEC operation.
 	 */
 #if defined(CONFIG_ARCH_CVITEK)
 	adau1372_reg_init(regmap);
+	/* reg_init defaults to the X2 serial loopback; honor the board. */
+	regmap_write(regmap, ADAU1372_REG_SOUT_SOURCE_0_1,
+		     adau1372->sout_source_0_1);
 #endif
     dev_info(dev, "%s\n", __func__);
 	return devm_snd_soc_register_component(dev, &adau1372_component_driver,

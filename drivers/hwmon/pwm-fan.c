@@ -152,13 +152,21 @@ static ssize_t rpm_show(struct device *dev,
 	struct pwm_capture result;
 	int ret;
 
-	// Read PWM capture value (pulse period in nanoseconds)
-	ret = pwm_capture(ctx->pwm_tach, &result, 100);
-	if (ret == 0 && result.period > 0) {
-		// Calculate RPM: RPM = 60s / (period(seconds) * pulses_per_revolution)
-		ctx->rpm = 60ULL * 1000000000 / (result.period * ctx->pulses_per_revolution);
-	} else
-		ctx->rpm = 0; // Indicate no valid reading
+	/*
+	 * Prefer the PWM capture path when a tach PWM is available (SM13 uses
+	 * the PWMX4 fan-speed detector on pwm1 ch0).  If it is absent or the
+	 * capture fails, fall back to the IRQ/pulse-counter sample_timer value.
+	 */
+	if (!IS_ERR(ctx->pwm_tach)) {
+		ret = pwm_capture(ctx->pwm_tach, &result, 100);
+		if (ret == 0 && result.period > 0)
+			ctx->rpm = 60ULL * 1000000000 /
+				(result.period * ctx->pulses_per_revolution);
+		else if (ctx->irq <= 0)
+			ctx->rpm = 0;
+	} else if (ctx->irq <= 0) {
+		ctx->rpm = 0;
+	}
 
 	return sprintf(buf, "%u\n", ctx->rpm);
 }
@@ -178,8 +186,8 @@ static umode_t pwm_fan_attrs_visible(struct kobject *kobj, struct attribute *a,
 	struct device *dev = container_of(kobj, struct device, kobj);
 	struct pwm_fan_ctx *ctx = dev_get_drvdata(dev);
 
-	/* Hide fan_input in case no interrupt is available  */
-	if (n == 1 && IS_ERR(ctx->pwm_tach))
+	/* Hide fan_input only if neither PWM capture nor IRQ tach exists */
+	if (n == 1 && IS_ERR(ctx->pwm_tach) && ctx->irq <= 0)
 		return 0;
 
 	return a->mode;
@@ -440,10 +448,17 @@ static int pwm_fan_probe(struct platform_device *pdev)
 		if (PTR_ERR(ctx->pwm_tach) == -EBUSY) {
 			ctx->pwm_tach = ctx->pwm;
 			dev_info(dev, "fan tach shares the fan PWM channel\n");
+		} else
+#endif
+		if (PTR_ERR(ctx->pwm_tach) == -EPROBE_DEFER) {
+			/*
+			 * The tach PWM provider (e.g. pwm1 on SM13) can
+			 * probe after us; defer instead of dropping it.
+			 */
+			return -EPROBE_DEFER;
 		} else {
 			dev_info(dev, "No fan_tach PWM configured\n");
 		}
-#endif
 	}
 
 	platform_set_drvdata(pdev, ctx);

@@ -213,8 +213,11 @@ static int dw_i2c_plat_probe(struct platform_device *pdev)
 	int irq, ret;
 
 	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
+	/* keep deferred probing semantics; only a missing IRQ means polling */
+	if (irq == -EPROBE_DEFER)
 		return irq;
+	if (irq < 0)
+		irq = 0;
 
 	dev = devm_kzalloc(&pdev->dev, sizeof(struct dw_i2c_dev), GFP_KERNEL);
 	if (!dev)
@@ -223,6 +226,10 @@ static int dw_i2c_plat_probe(struct platform_device *pdev)
 	dev->flags = (uintptr_t)device_get_match_data(&pdev->dev);
 	dev->dev = &pdev->dev;
 	dev->irq = irq;
+	if (!dev->irq)
+		dev->flags |= ACCESS_POLLING;
+	if (device_property_read_bool(&pdev->dev, "dvfs-xfer"))
+		dev->flags |= ACCESS_DVFS_XFER;
 	platform_set_drvdata(pdev, dev);
 
 	ret = dw_i2c_plat_request_regs(dev);

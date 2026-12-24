@@ -256,9 +256,12 @@ static void i2c_dw_xfer_init(struct dw_i2c_dev *dev)
 	/* Dummy read to avoid the register getting stuck on Bay Trail */
 	regmap_read(dev->map, DW_IC_ENABLE_STATUS, &dummy);
 
-	/* Clear and enable interrupts */
+	/* Clear interrupts; polling mode keeps INTR_MASK at 0 so the
+	 * controller never asserts its IRQ line.
+	 */
 	regmap_read(dev->map, DW_IC_CLR_INTR, &dummy);
-	regmap_write(dev->map, DW_IC_INTR_MASK, DW_IC_INTR_MASTER_MASK);
+	if (!(dev->flags & ACCESS_POLLING))
+		regmap_write(dev->map, DW_IC_INTR_MASK, DW_IC_INTR_MASTER_MASK);
 }
 
 /*
@@ -454,6 +457,167 @@ i2c_dw_read(struct dw_i2c_dev *dev)
 	}
 }
 
+/* polled transfer replicating the dvfs driver's proven-safe sequence */
+#define DW_POLL_TFNF		BIT(1)
+#define DW_POLL_RFNE		BIT(3)
+#define DW_POLL_TX_ABRT		BIT(6)
+#define DW_POLL_STOP_DET	BIT(9)
+#define DW_POLL_CMD_READ	BIT(8)
+#define DW_POLL_CMD_STOP	BIT(9)
+
+static void dw_cons_wait_disabled(struct dw_i2c_dev *dev)
+{
+	u32 v;
+	int wait = 0;
+
+	for (;;) {
+		regmap_read(dev->map, DW_IC_ENABLE_STATUS, &v);
+		if (!(v & BIT(0)) || ++wait > 100)
+			break;
+		usleep_range(25, 50);
+	}
+}
+
+static void dw_cons_init(struct dw_i2c_dev *dev)
+{
+	u32 v;
+
+	regmap_write(dev->map, DW_IC_ENABLE, 0);
+	dw_cons_wait_disabled(dev);
+	regmap_read(dev->map, DW_IC_CLR_INTR, &v);
+	regmap_write(dev->map, DW_IC_CON, 0x45);
+	regmap_write(dev->map, DW_IC_RX_TL, 0);
+	regmap_write(dev->map, DW_IC_TX_TL, 0);
+	regmap_write(dev->map, DW_IC_FS_SCL_HCNT, 60);
+	regmap_write(dev->map, DW_IC_FS_SCL_LCNT, 130);
+	regmap_write(dev->map, DW_IC_CON, 0x65);
+	regmap_write(dev->map, DW_IC_ENABLE, 1);
+}
+
+static void dw_cons_target(struct dw_i2c_dev *dev, u16 addr)
+{
+	regmap_write(dev->map, DW_IC_ENABLE, 0);
+	dw_cons_wait_disabled(dev);
+	regmap_write(dev->map, DW_IC_TAR, addr);
+	regmap_write(dev->map, DW_IC_ENABLE, 1);
+}
+
+static int dw_poll_abort(struct dw_i2c_dev *dev, u32 src)
+{
+	int ret = -EIO;
+
+	if (src & (DW_IC_TX_ABRT_7B_ADDR_NOACK |
+		   DW_IC_TX_ABRT_10ADDR1_NOACK |
+		   DW_IC_TX_ABRT_10ADDR2_NOACK))
+		ret = -ENXIO;
+
+	dev_warn_ratelimited(dev->dev, "polled xfer aborted, src=%#x\n", src);
+	regmap_read(dev->map, DW_IC_CLR_TX_ABRT, &src);	/* re-arm the controller */
+	dw_cons_init(dev);
+	return ret;
+}
+
+static int dw_poll_xfer(struct dw_i2c_dev *dev, struct i2c_msg msgs[], int num)
+{
+	u8 rxbuf[32];
+	unsigned long deadline;
+	int i, j, total_read = 0, got = 0;
+	u32 v;
+
+	for (i = 0; i < num; i++) {
+		/* block reads need length re-programming: not supported */
+		if (msgs[i].flags & I2C_M_RECV_LEN)
+			return -EOPNOTSUPP;
+		if (msgs[i].addr != msgs[0].addr)
+			return -EINVAL;
+		if (msgs[i].flags & I2C_M_RD)
+			total_read += msgs[i].len;
+	}
+	if (total_read > (int)sizeof(rxbuf))
+		return -E2BIG;
+
+	deadline = jiffies + dev->adapter.timeout;
+	dw_cons_init(dev);
+	dw_cons_target(dev, msgs[0].addr);
+
+	for (i = 0; i < num; i++) {
+		bool is_last = (i == num - 1);
+
+		for (j = 0; j < msgs[i].len; j++) {
+			u32 cmd;
+
+			if (msgs[i].flags & I2C_M_RD)
+				cmd = DW_POLL_CMD_READ;
+			else
+				cmd = msgs[i].buf[j];
+			if (is_last && j == msgs[i].len - 1)
+				cmd |= DW_POLL_CMD_STOP;
+
+			for (;;) {
+				regmap_read(dev->map, DW_IC_RAW_INTR_STAT, &v);
+				if (v & DW_POLL_TX_ABRT) {
+					regmap_read(dev->map, DW_IC_TX_ABRT_SOURCE, &v);
+					return dw_poll_abort(dev, v);
+				}
+				regmap_read(dev->map, DW_IC_STATUS, &v);
+				if (v & DW_POLL_TFNF)
+					break;
+				if (time_after(jiffies, deadline)) {
+					dw_cons_init(dev);
+					return -ETIMEDOUT;
+				}
+				usleep_range(10, 20);
+			}
+			regmap_write(dev->map, DW_IC_DATA_CMD, cmd);
+		}
+	}
+
+	while (got < total_read) {
+		regmap_read(dev->map, DW_IC_RAW_INTR_STAT, &v);
+		if (v & DW_POLL_TX_ABRT) {
+			regmap_read(dev->map, DW_IC_TX_ABRT_SOURCE, &v);
+			return dw_poll_abort(dev, v);
+		}
+		regmap_read(dev->map, DW_IC_STATUS, &v);
+		if (v & DW_POLL_RFNE) {
+			regmap_read(dev->map, DW_IC_DATA_CMD, &v);
+			rxbuf[got++] = (u8)v;
+			continue;
+		}
+		if (time_after(jiffies, deadline)) {
+			dw_cons_init(dev);
+			return -ETIMEDOUT;
+		}
+		usleep_range(10, 20);
+	}
+
+	/* wait for STOP; an aborted write only surfaces here */
+	for (;;) {
+		regmap_read(dev->map, DW_IC_RAW_INTR_STAT, &v);
+		if (v & DW_POLL_TX_ABRT) {
+			regmap_read(dev->map, DW_IC_TX_ABRT_SOURCE, &v);
+			return dw_poll_abort(dev, v);
+		}
+		if (v & DW_POLL_STOP_DET)
+			break;
+		if (time_after(jiffies, deadline))
+			return -ETIMEDOUT;
+		usleep_range(10, 20);
+	}
+	regmap_read(dev->map, DW_IC_CLR_STOP_DET, &v);
+
+	for (i = 0, got = 0; i < num; i++) {
+		if (!(msgs[i].flags & I2C_M_RD))
+			continue;
+		for (j = 0; j < msgs[i].len; j++)
+			msgs[i].buf[j] = rxbuf[got++];
+	}
+
+	return num;
+}
+
+static int i2c_dw_irq_handler_master(struct dw_i2c_dev *dev);
+
 /*
  * Prepare controller for a transaction and call i2c_dw_xfer_msg.
  */
@@ -469,6 +633,11 @@ i2c_dw_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
 
 	if (dev_WARN_ONCE(dev->dev, dev->suspended, "Transfer while suspended\n")) {
 		ret = -ESHUTDOWN;
+		goto done_nolock;
+	}
+
+	if (dev->flags & ACCESS_DVFS_XFER) {
+		ret = dw_poll_xfer(dev, msgs, num);
 		goto done_nolock;
 	}
 
@@ -494,8 +663,28 @@ i2c_dw_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[], int num)
 	/* Start the transfers */
 	i2c_dw_xfer_init(dev);
 
-	/* Wait for tx to complete */
-	if (!wait_for_completion_timeout(&dev->cmd_complete, adap->timeout)) {
+	if (dev->flags & ACCESS_POLLING) {
+		unsigned long timeout = jiffies + adap->timeout;
+		u32 raw_stat;
+
+		while (time_before(jiffies, timeout)) {
+			regmap_read(dev->map, DW_IC_RAW_INTR_STAT, &raw_stat);
+			if (raw_stat & ~DW_IC_INTR_ACTIVITY) {
+				i2c_dw_irq_handler_master(dev);
+				if (completion_done(&dev->cmd_complete))
+					break;
+			}
+			udelay(10);
+		}
+		if (!completion_done(&dev->cmd_complete)) {
+			dev_err(dev->dev, "controller timed out\n");
+			i2c_recover_bus(&dev->adapter);
+			i2c_dw_init_master(dev);
+			ret = -ETIMEDOUT;
+			goto done;
+		}
+	} else if (!wait_for_completion_timeout(&dev->cmd_complete,
+						adap->timeout)) {
 		dev_err(dev->dev, "controller timed out\n");
 		/* i2c_dw_init implicitly disables the adapter */
 		i2c_recover_bus(&dev->adapter);
@@ -575,7 +764,10 @@ static u32 i2c_dw_read_clear_intrbits(struct dw_i2c_dev *dev)
 	 *
 	 * The raw version might be useful for debugging purposes.
 	 */
-	regmap_read(dev->map, DW_IC_INTR_STAT, &stat);
+	if (dev->flags & ACCESS_POLLING)
+		regmap_read(dev->map, DW_IC_RAW_INTR_STAT, &stat);
+	else
+		regmap_read(dev->map, DW_IC_INTR_STAT, &stat);
 
 	/*
 	 * Do not use the IC_CLR_INTR register to clear interrupts, or
@@ -819,12 +1011,16 @@ int i2c_dw_probe_master(struct dw_i2c_dev *dev)
 		irq_flags = IRQF_SHARED | IRQF_COND_SUSPEND;
 
 	i2c_dw_disable_int(dev);
-	ret = devm_request_irq(dev->dev, dev->irq, i2c_dw_isr, irq_flags,
-			       dev_name(dev->dev), dev);
-	if (ret) {
-		dev_err(dev->dev, "failure requesting irq %i: %d\n",
-			dev->irq, ret);
-		return ret;
+	if (dev->flags & ACCESS_POLLING) {
+		dev_info(dev->dev, "running in polling mode\n");
+	} else {
+		ret = devm_request_irq(dev->dev, dev->irq, i2c_dw_isr,
+				       irq_flags, dev_name(dev->dev), dev);
+		if (ret) {
+			dev_err(dev->dev, "failure requesting irq %i: %d\n",
+				dev->irq, ret);
+			return ret;
+		}
 	}
 
 	ret = i2c_dw_init_recovery_info(dev);

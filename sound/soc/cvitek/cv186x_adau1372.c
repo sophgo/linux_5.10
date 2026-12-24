@@ -114,6 +114,10 @@ static int cv186x_adau1372_probe(struct platform_device *pdev)
 	const char *mode;
 	const char *fmt;
 	const char *role;
+	const char *codec_name;
+	const char *codec_dai_name;
+	const char *cpu_dai_name;
+	const char *platform_name;
 	u8 idx = 0;
 	u32	slot_no;
 
@@ -130,14 +134,26 @@ static int cv186x_adau1372_probe(struct platform_device *pdev)
 		for_each_child_of_node(np, dai) {
 			//of_property_read_string(dai, "cvi,dai_name", &card->dai_link[idx].name);
 			of_property_read_string(dai, "cvi,stream_name", &card->dai_link[idx].stream_name);
-			// of_property_read_string(dai, "cvi,cpu_dai_name", &card->dai_link[idx].cpus->dai_name);
-			// of_property_read_string(dai, "cvi,cpu_dai_name", &card->dai_link[idx].cpus->name);
 
-			// of_property_read_string(dai, "cvi,codec_name", &card->dai_link[idx].codecs->name);
-			// of_property_read_string(dai, "cvi,codec_dai_name", &card->dai_link[idx].codecs->dai_name);
-
-			// of_property_read_string(dai, "cvi,platform_name", &card->dai_link[idx].platforms->dai_name);
-			// of_property_read_string(dai, "cvi,platform_name", &card->dai_link[idx].platforms->name);
+			/* 用设备树属性覆盖硬编码的 codec/cpu/platform 名称，
+			 * 避免硬编码的 I2C 总线号与实际设备树不符导致声卡注册失败。
+			 */
+			if (!of_property_read_string(dai, "cvi,codec_name",
+						     &codec_name))
+				card->dai_link[idx].codecs->name = codec_name;
+			if (!of_property_read_string(dai, "cvi,codec_dai_name",
+						     &codec_dai_name))
+				card->dai_link[idx].codecs->dai_name = codec_dai_name;
+			if (!of_property_read_string(dai, "cvi,cpu_dai_name",
+						     &cpu_dai_name)) {
+				card->dai_link[idx].cpus->name = cpu_dai_name;
+				card->dai_link[idx].cpus->dai_name = cpu_dai_name;
+			}
+			if (!of_property_read_string(dai, "cvi,platform_name",
+						     &platform_name)) {
+				card->dai_link[idx].platforms->name = platform_name;
+				card->dai_link[idx].platforms->dai_name = platform_name;
+			}
 			dev_info(&pdev->dev, "----star:%d----\n", idx);
 			dev_info(&pdev->dev, "dailink_name:%s, stream_name:%s\n", card->dai_link[idx].name, card->dai_link[idx].stream_name);
 			dev_info(&pdev->dev, "cpus[name:%s, dainame:%s]\n", card->dai_link[idx].cpus->name, card->dai_link[idx].cpus->dai_name);

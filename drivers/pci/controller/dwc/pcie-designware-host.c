@@ -48,8 +48,7 @@ static struct irq_chip dw_pcie_msi_irq_chip = {
 
 static struct msi_domain_info dw_pcie_msi_domain_info = {
 	.flags	= (MSI_FLAG_USE_DEF_DOM_OPS | MSI_FLAG_USE_DEF_CHIP_OPS |
-		   MSI_FLAG_NO_AFFINITY | MSI_FLAG_PCI_MSIX |
-		   MSI_FLAG_MULTI_PCI_MSI),
+		   MSI_FLAG_PCI_MSIX | MSI_FLAG_MULTI_PCI_MSI),
 	.chip	= &dw_pcie_msi_irq_chip,
 };
 
@@ -168,10 +167,25 @@ static void dw_pci_bottom_ack(struct irq_data *d)
 	dw_pcie_writel_dbi(pci, PCIE_MSI_INTR0_STATUS + res, BIT(bit));
 }
 
+static int dw_pci_msi_set_affinity(struct irq_data *d,
+				   const struct cpumask *mask, bool force)
+{
+	struct pcie_port *pp = irq_data_get_irq_chip_data(d);
+
+	/*
+	 * All MSI vectors of the DWC controller are demultiplexed by a
+	 * single chained parent interrupt (pp->msi_irq). There is no
+	 * per-vector routing, so forward the affinity request to the
+	 * parent GIC SPI line instead.
+	 */
+	return irq_set_affinity(pp->msi_irq, mask);
+}
+
 static struct irq_chip dw_pci_msi_bottom_irq_chip = {
 	.name = "DWPCI-MSI",
 	.irq_ack = dw_pci_bottom_ack,
 	.irq_compose_msi_msg = dw_pci_setup_msi_msg,
+	.irq_set_affinity = dw_pci_msi_set_affinity,
 	.irq_mask = dw_pci_bottom_mask,
 	.irq_unmask = dw_pci_bottom_unmask,
 };

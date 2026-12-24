@@ -326,6 +326,9 @@ static const unsigned int sd0_pins[] = { G3_PIN_BASE + 23, G3_PIN_BASE + 24 };
 static const unsigned int sd1_pins[] = { G3_PIN_BASE + 21, G3_PIN_BASE + 22 };
 static const unsigned int sd1_pwr_gpio_pins[] = { G3_PIN_BASE + 21 };
 
+/* SM13 fan AND-gate enable: PWM1 pin held high as GPIO84 */
+static const unsigned int pwm1_gpio_pins[] = { G3_PIN_BASE + 30 };
+
 /* PWR domain groups */
 static const unsigned int pwr_uart_pins[] = { G7_PIN_BASE + 0, G7_PIN_BASE + 1 };
 static const unsigned int pwr_on_gpio_pins[] = { G8_PIN_BASE + 1 };
@@ -427,6 +430,7 @@ static const u8 hdmi_grp_mux[] = { 0, 0, 0, 0 };
 static const u8 sd0_grp_mux[] = { 0, 0 };
 static const u8 sd1_grp_mux[] = { 0, 0 };
 static const u8 sd1_pwr_gpio_grp_mux[] = { 3 };
+static const u8 pwm1_gpio_grp_mux[] = { 3 };
 static const u8 pwr_uart_grp_mux[] = { 0, 0 };
 static const u8 pwr_on_gpio_grp_mux[] = { 3 };
 static const u8 pwr_iic_grp_mux[] = { 0, 0 };
@@ -508,6 +512,7 @@ static const struct cv84x6_pin_group cv84x6_groups[] = {
 	GRP(sd0_grp, sd0_pins, sd0_grp_mux),
 	GRP(sd1_grp, sd1_pins, sd1_grp_mux),
 	GRP(sd1_pwr_gpio_grp, sd1_pwr_gpio_pins, sd1_pwr_gpio_grp_mux),
+	GRP(pwm1_gpio_grp, pwm1_gpio_pins, pwm1_gpio_grp_mux),
 	GRP(pwr_uart_grp, pwr_uart_pins, pwr_uart_grp_mux),
 	GRP(pwr_on_gpio_grp, pwr_on_gpio_pins, pwr_on_gpio_grp_mux),
 	GRP(pwr_iic_grp, pwr_iic_pins, pwr_iic_grp_mux),
@@ -583,6 +588,7 @@ FUNC_GROUPS(hdmi, "hdmi_grp", "hdmi_ddc_grp");
 FUNC_GROUPS(sd0, "sd0_grp");
 FUNC_GROUPS(sd1, "sd1_grp");
 FUNC_GROUPS(sd1_pwr_gpio, "sd1_pwr_gpio_grp");
+FUNC_GROUPS(pwm1_gpio, "pwm1_gpio_grp");
 FUNC_GROUPS(pwr_uart, "pwr_uart_grp");
 FUNC_GROUPS(pwr_on_gpio, "pwr_on_gpio_grp");
 FUNC_GROUPS(pwr_iic, "pwr_iic_grp");
@@ -661,6 +667,7 @@ static const struct cv84x6_pmx_func cv84x6_functions[] = {
 	PMX_FUNC(sd0),
 	PMX_FUNC(sd1),
 	PMX_FUNC(sd1_pwr_gpio),
+	PMX_FUNC(pwm1_gpio),
 	PMX_FUNC(pwr_uart),
 	PMX_FUNC(pwr_on_gpio),
 	PMX_FUNC(pwr_iic),

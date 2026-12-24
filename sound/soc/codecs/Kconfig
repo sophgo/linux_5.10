@@ -12,7 +12,7 @@ config SND_SOC_I2C_AND_SPI
 menu "CODEC drivers"
 
 config SND_SOC_ADAU1372
-    tristate
+	tristate "Analog Devices ADAU1372 CODEC"
 	depends on SND
 	default y
 	select SND_SOC_ADAU1372_I2C if I2C

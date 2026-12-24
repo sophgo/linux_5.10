@@ -250,7 +250,7 @@ struct hdmi_phy_mode {
 	u8   rx_rate;          /* rxX_rate[2:0]: 1=full, 2=1/2, 3=1/4, 4=1/8, 5=1/16 */
 	u16  rx_vco_cal_cfg_t; /* RX per-mode from phy_dut_cfg.sv */
 	u8   rx_cdr_detect_th;  /* RX CDR check，per-mode from config_reference_manual xlsx */
-	u8   rx_cdr_vco_band;   /* RX CDR VCO band force value，per-mode from phy_dut_cfg.sv (only proto170=1) */
+	u8   rx_cdr_vco_band;   /* RX CDR VCO band force value，per-mode from phy_dut_cfg.sv */
 };
 
 extern const struct hdmi_phy_mode phy_modes[];

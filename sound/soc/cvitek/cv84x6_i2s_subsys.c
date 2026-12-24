@@ -395,6 +395,8 @@ void aud_clk_disable(void){
 	if (__clk_is_enabled(aud_pwm_ctrl.aud_dw))
         		clk_disable_unprepare(aud_pwm_ctrl.aud_dw);
 }
+EXPORT_SYMBOL_GPL(aud_clk_enable);
+EXPORT_SYMBOL_GPL(aud_clk_disable);
 #else
 void aud_clk_enable(void){
 	int i;
@@ -425,6 +427,8 @@ void aud_clk_disable(void){
 	if (__clk_is_enabled(aud_pwm_ctrl.aud_dw))
         		clk_disable_unprepare(aud_pwm_ctrl.aud_dw);
 }
+EXPORT_SYMBOL_GPL(aud_clk_enable);
+EXPORT_SYMBOL_GPL(aud_clk_disable);
 #endif
 
 static int i2s_subsys_probe(struct platform_device *pdev)

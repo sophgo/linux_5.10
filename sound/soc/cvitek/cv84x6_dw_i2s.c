@@ -275,8 +275,20 @@ static void dwi2s_start(struct cvi_i2s_dev *dev,
 
 	dwi2s_fifo_reset(dev, substream->stream);
 
-	/* [Bug C fix] only own stream; disabling the other kills full-duplex */
+	/*
+	 * [Bug C fix] only (re)configure the direction being started;
+	 * disabling the other kills full-duplex.
+	 */
 	dwi2s_ctrl(dev, substream->stream, true);
+	/*
+	 * Capture-only while the SoC is I2S master: the BCLK/WS generator
+	 * is part of the TX block, so keep TX enabled (it shifts out
+	 * silence) to clock the receiver.  Without this the RX block never
+	 * sees BCLK/WS and captures nothing.
+	 */
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE &&
+	    dev->role == MASTER_MODE)
+		dwi2s_ctrl(dev, SNDRV_PCM_STREAM_PLAYBACK, true);
 	dev_info(dev->dev,"[%s]0", __func__);
 	dwi2s_switch(dev, true);
 
@@ -289,14 +301,23 @@ static void dwi2s_stop(struct cvi_i2s_dev *dev,
 	dwi2s_clear_irqs(dev, substream->stream);
 	dwi2s_disable_irqs(dev, substream->stream);
 
-	/* [Bug C fix] gate global enable only when no stream remains */
+	/*
+	 * [Bug C fix] gate global enable only when no stream remains.
+	 * dev->active was decremented by the caller; if the other direction
+	 * is still running, keep the block (and TX clock source) alive so
+	 * playback + capture do not kill each other.
+	 */
 	if (dev->active > 0) {
-		dwi2s_ctrl(dev, substream->stream, false);
-	} else {
-		dwi2s_ctrl(dev, substream->stream, false);
-		dwi2s_switch(dev, false);
-		dwi2s_fifo_reset(dev, substream->stream);
+		dev_info(dev->dev, "%s: other stream active, keep I2S running\n",
+			 __func__);
+		return;
 	}
+
+	/* Last stream: shut both directions down together. */
+	dwi2s_ctrl(dev, SNDRV_PCM_STREAM_PLAYBACK, false);
+	dwi2s_ctrl(dev, SNDRV_PCM_STREAM_CAPTURE, false);
+	dwi2s_switch(dev, false);
+	dwi2s_fifo_reset(dev, substream->stream);
 
 	dev_info(dev->dev,"test[%s]", __func__);
 }
@@ -373,6 +394,11 @@ static int cvi_dwi2s_startup(struct snd_pcm_substream *substream,
 
 	dev_info(dev->dev, "%s start *dma_data = %px\n", __func__, dma_data);
 	snd_soc_dai_set_dma_data(cpu_dai, substream, (void *)dma_data);
+	/*
+	 * I2S0 (DW I2S) also needs the audio clock gates (clk_aud0..4)
+	 * enabled, otherwise only MCLK is driven and BCLK/WS never run.
+	 */
+	aud_clk_enable();
 	dev_info(dev->dev, "%s end cpu_dai->playback_dma_data = %p\n",
 		__func__, cpu_dai->playback_dma_data);
 	return 0;
@@ -382,6 +408,7 @@ static int cvi_dwi2s_startup(struct snd_pcm_substream *substream,
 static void cvi_dwi2s_shutdown(struct snd_pcm_substream *substream,
 			     struct snd_soc_dai *dai)
 {
+	aud_clk_disable();
 	pr_info("%s not start *dai = %px, *dai->playback_dma_data = %px\n", __func__, dai, dai->playback_dma_data);
 	//snd_soc_dai_set_dma_data(dai, substream, NULL);
 }

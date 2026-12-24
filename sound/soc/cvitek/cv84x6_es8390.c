@@ -50,7 +50,7 @@ static struct snd_soc_dai_link_component cv84x6_es8390_cpus = {
 };
 
 static struct snd_soc_dai_link_component cv84x6_es8390_codecs = {
-	.name = "es8389.0-0010",
+	.name = "es8389.1-0010",
 	.dai_name = "ES8389 HiFi",
 };
 
@@ -88,6 +88,10 @@ static int cv84x6_es8390_probe(struct platform_device *pdev)
 	const char *mode;
 	const char *fmt;
 	const char *role;
+	const char *codec_name;
+	const char *codec_dai_name;
+	const char *cpu_dai_name;
+	const char *platform_name;
 	u8 idx = 0;
 	u32 slot_no;
 
@@ -106,6 +110,26 @@ static int cv84x6_es8390_probe(struct platform_device *pdev)
 			card->dev = &pdev->dev;
 
 			of_property_read_string(dai, "cvi,role", &role);
+
+			/* 用设备树属性覆盖硬编码的 codec/cpu/platform 名称，
+			 * 避免硬编码的 I2C 总线号与实际设备树不符导致声卡注册失败。
+			 */
+			if (!of_property_read_string(dai, "cvi,codec_name",
+						     &codec_name))
+				card->dai_link[idx].codecs->name = codec_name;
+			if (!of_property_read_string(dai, "cvi,codec_dai_name",
+						     &codec_dai_name))
+				card->dai_link[idx].codecs->dai_name = codec_dai_name;
+			if (!of_property_read_string(dai, "cvi,cpu_dai_name",
+						     &cpu_dai_name)) {
+				card->dai_link[idx].cpus->name = cpu_dai_name;
+				card->dai_link[idx].cpus->dai_name = cpu_dai_name;
+			}
+			if (!of_property_read_string(dai, "cvi,platform_name",
+						     &platform_name)) {
+				card->dai_link[idx].platforms->name = platform_name;
+				card->dai_link[idx].platforms->dai_name = platform_name;
+			}
 
 			if (!strcmp(mode, "I2S"))
 				card->dai_link[idx].dai_fmt = SND_SOC_DAIFMT_I2S;

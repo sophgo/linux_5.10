@@ -33,6 +33,8 @@ struct adau1372 {
 	void (*switch_mode)(struct device *dev);
 	bool use_pll;
 	bool enabled;
+	bool inited;
+	bool xtal_dis;
 
 	struct snd_pcm_hw_constraint_list rate_constraints;
 	unsigned int slot_width;
@@ -41,6 +43,8 @@ struct adau1372 {
 	struct gpio_desc *pd_gpio;
 	struct device *dev;
 };
+
+static void adau1372_reg_init(struct regmap *regmap);
 
 #define ADAU1372_REG_CLK_CTRL		0x00
 #define ADAU1372_REG_PLL(x)		(0x01 + (x))
@@ -933,6 +937,9 @@ static void adau1372_set_power(struct adau1372 *adau1372, bool enable)
 	if (enable) {
 		unsigned int clk_ctrl = ADAU1372_CLK_CTRL_MCLK_EN;
 
+		if (adau1372->xtal_dis)
+			clk_ctrl |= ADAU1372_CLK_CTRL_XTAL_DIS;
+
 		clk_prepare_enable(adau1372->mclk);
 		if (adau1372->pd_gpio)
 			gpiod_set_value(adau1372->pd_gpio, 0);
@@ -952,10 +959,23 @@ static void adau1372_set_power(struct adau1372 *adau1372, bool enable)
 		}
 
 		regmap_update_bits(adau1372->regmap, ADAU1372_REG_CLK_CTRL,
-			ADAU1372_CLK_CTRL_MCLK_EN | ADAU1372_CLK_CTRL_CLKSRC,
+			ADAU1372_CLK_CTRL_MCLK_EN | ADAU1372_CLK_CTRL_CLKSRC |
+			(adau1372->xtal_dis ? ADAU1372_CLK_CTRL_XTAL_DIS : 0),
 			clk_ctrl);
 
 		regcache_sync(adau1372->regmap);
+
+		/*
+		 * Run the codec init once, now that MCLK/XTAL_DIS are stable.
+		 * The probe-time init can be lost (serial port registers come
+		 * back as reset values: MODE_MP1=0x10 means "push-button volume
+		 * up" instead of Serial Output 0, SOUT_CONTROL0=0x00, etc.),
+		 * which makes capture read all zeros.
+		 */
+		if (!adau1372->inited) {
+			adau1372_reg_init(adau1372->regmap);
+			adau1372->inited = true;
+		}
 	} else {
 		if (adau1372->pd_gpio) {
 			/*
@@ -970,6 +990,11 @@ static void adau1372_set_power(struct adau1372 *adau1372, bool enable)
 				ADAU1372_REG_CLK_CTRL,
 				ADAU1372_CLK_CTRL_MCLK_EN |
 				ADAU1372_CLK_CTRL_PLL_EN, 0);
+			/*
+			 * The chip can lose register contents while its clock
+			 * is off; make the next regcache_sync rewrite them.
+			 */
+			regcache_mark_dirty(adau1372->regmap);
 		}
 		clk_disable_unprepare(adau1372->mclk);
 #if defined(CONFIG_ARCH_CVITEK)
@@ -1098,14 +1123,11 @@ static void adau1372_reg_init(struct regmap *regmap)
 	regmap_write(regmap, ADAU1372_REG_SAI0, 0x10);
 	regmap_write(regmap, ADAU1372_REG_SAI1, 0x00);
 	regmap_write(regmap, ADAU1372_REG_SOUT_CTRL, 0xfc);
-	regmap_write(regmap, ADAU1372_REG_MODE_MP(1), 0x00);
+	regmap_write(regmap, ADAU1372_REG_MODE_MP(1), 0x00); /* ADC_SDATA0 (Serial Output 0) */
 	regmap_write(regmap, ADAU1372_REG_MODE_MP(4), 0x11);
 	regmap_write(regmap, ADAU1372_REG_MODE_MP(5), 0x10);
-#if defined(CONFIG_SND_SOC_CV1835_USE_AUDIO_PLL)
-	regmap_write(regmap, ADAU1372_REG_MODE_MP(6), 0x11); /* PUSH DOWN */
-#else
-	regmap_write(regmap, ADAU1372_REG_MODE_MP(6), 0x12); /* CLOCKOUT */
-#endif
+	/* 0x00 = ADC_SDATA1 (Serial Output 1); CLKOUT/PUSH-DOWN disable it */
+	regmap_write(regmap, ADAU1372_REG_MODE_MP(6), 0x00);
 	regmap_write(regmap, ADAU1372_REG_PB_VOL_SET, 0x10);
 	regmap_write(regmap, ADAU1372_REG_PB_VOL_CONV, 0x87);
 	regmap_write(regmap, ADAU1372_REG_DEBOUNCE_MODE, 0x03);
@@ -1146,6 +1168,8 @@ int adau1372_probe(struct device *dev, struct regmap *regmap,
 
 	adau1372->switch_mode = switch_mode;
 	adau1372->dev = dev;
+	/* Board has no crystal; run from the external MCLK on XTALI/MCLKIN */
+	adau1372->xtal_dis = device_property_read_bool(dev, "adi,xtal-dis");
 	adau1372->rate_constraints.list = adau1372_rates;
 	adau1372->rate_constraints.count = ARRAY_SIZE(adau1372_rates);
 	adau1372->rate_constraints.mask = ADAU1372_RATE_MASK_TDM2;
@@ -1186,8 +1210,16 @@ int adau1372_probe(struct device *dev, struct regmap *regmap,
 #else
 	regcache_cache_only(regmap, true);
 #endif
+	/*
+	 * Boards without a crystal (sm13v1) set adi,xtal-dis so the internal
+	 * clock runs from the external MCLK on XTALI/MCLKIN; other boards keep
+	 * whatever the chip/crystal default is.
+	 */
 	regmap_update_bits(regmap, ADAU1372_REG_CLK_CTRL,
-		ADAU1372_CLK_CTRL_CC_MDIV|ADAU1372_CLK_CTRL_MCLK_EN, clk_ctrl|0x01);
+		ADAU1372_CLK_CTRL_CC_MDIV | ADAU1372_CLK_CTRL_MCLK_EN |
+		(adau1372->xtal_dis ? ADAU1372_CLK_CTRL_XTAL_DIS : 0),
+		clk_ctrl | 0x01 |
+		(adau1372->xtal_dis ? ADAU1372_CLK_CTRL_XTAL_DIS : 0));
 	/*
 	 * No pinctrl support yet, put the multi-purpose pins in the most
 	 * sensible mode for general purpose CODEC operation.
